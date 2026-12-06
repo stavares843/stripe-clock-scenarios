@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createKit, isKit, raceAbort, throwIfAborted, TimeoutError } from './kit';
+import { createKit, definedOnly, isKit, raceAbort, throwIfAborted, TimeoutError } from './kit';
 import { TestModeRequiredError } from './guard';
 import { scenarios } from './scenarios';
 import { iso, toUnix, maxStepForPrice } from './time';
@@ -77,7 +77,7 @@ export async function runScenario(scenarioOrName: ScenarioName | ScenarioDefinit
   const scenario = resolveScenario(scenarioOrName);
   const kit = resolveKit(options);
   const stripe = kit.stripe;
-  const opts = { ...scenario.defaults, ...options };
+  const opts = { ...scenario.defaults, ...definedOnly(options) };
   const steps = scenario.steps(opts);
   const report = options.onProgress || (() => {});
 

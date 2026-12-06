@@ -110,7 +110,7 @@ export function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | null | u
 }
 
 /** Copies `obj` without the keys whose value is undefined, so they do not override defaults. */
-function definedOnly<T extends object>(obj: T | undefined): Partial<T> {
+export function definedOnly<T extends object>(obj: T | undefined): Partial<T> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj || {})) {
     if (value !== undefined) out[key] = value;

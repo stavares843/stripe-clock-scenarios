@@ -49,6 +49,17 @@ test('trial-converts skips trial-will-end for a trial of 3 days or less', async 
   assert.deepEqual(names(seen), ['setup', 'trial-ended', 'renewed']);
 });
 
+test('an explicit trialDays: undefined keeps the scenario default', async () => {
+  const { seen } = await run('trial-converts', { trialDays: undefined });
+  assert.deepEqual(names(seen), ['setup', 'trial-will-end', 'trial-ended', 'renewed']);
+  assert.equal(seen[1].step.frozenTime, T0 + 5 * DAY);
+});
+
+test('an explicit retryDays: undefined keeps the scenario default', async () => {
+  const { seen } = await run('renewal-fails', { retryDays: undefined });
+  assert.deepEqual(names(seen), ['setup', 'card-starts-failing', 'renewal-failed', 'retrying', 'dunning-ended']);
+});
+
 test('trial-canceled cancels at trial end by default', async () => {
   const { seen, stripe } = await run('trial-canceled');
   assert.deepEqual(names(seen), ['setup', 'cancel-requested', 'trial-ended']);
