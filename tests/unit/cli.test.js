@@ -331,6 +331,15 @@ const BAD_FLAGS = [
   ['--start', 'not a date'],
   ['--start', ''],
   ['--evidence', 'please_win'],
+  ['--retry-days', '0'],
+  ['--retry-days', '1.5'],
+  ['--retry-days', 'abc'],
+  ['--dunning-days', '-1'],
+  ['--dunning-days', ''],
+  ['--final-status', 'deleted'],
+  ['--final-status', 'canceled,bogus'],
+  ['--final-status', ''],
+  ['--final-status', ','],
 ];
 
 for (const [flag, value] of BAD_FLAGS) {
@@ -383,4 +392,66 @@ test('run --evidence closes the dispute with that evidence', async () => {
   assert.deepEqual(JSON.parse(out.text).timeline.map((t) => t.name), ['setup', 'dispute-opened', 'dispute-closed']);
   const update = stripe.calls.find((c) => c.name === 'disputes.update');
   assert.equal(update.args.evidence.uncategorized_text, 'losing_evidence');
+});
+
+test('run maps the renewal-fails flags to retryDays, dunningDays and finalStatus', async () => {
+  let got;
+  const code = await main(
+    ['run', 'renewal-fails', '--retry-days', '7', '--dunning-days', '45', '--final-status', 'past_due, unpaid,past_due'],
+    {
+      env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+      stdout: sink(),
+      stderr: sink(),
+      runScenario: async (name, options) => {
+        got = options;
+        return { scenario: name, ids: {}, timeline: [], kept: false };
+      },
+    }
+  );
+  assert.equal(code, 0);
+  assert.equal(got.retryDays, 7);
+  assert.equal(got.dunningDays, 45);
+  assert.deepEqual(got.finalStatus, ['past_due', 'unpaid']);
+});
+
+test('run --retry-days above --dunning-days exits 2 before any Stripe call', async () => {
+  let called = false;
+  const err = sink();
+  const code = await main(['run', 'renewal-fails', '--retry-days', '10', '--dunning-days', '7'], {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: sink(),
+    stderr: err,
+    runScenario: async () => {
+      called = true;
+    },
+  });
+  assert.equal(code, 2);
+  assert.equal(called, false);
+  assert.match(err.text, /cannot be more than --dunning-days/);
+});
+
+test('run renewal-fails --final-status past_due passes when the account leaves it past due', async () => {
+  const { kit } = makeKit({ dunningEndStatus: 'past_due' });
+  const out = sink();
+  const code = await main(['run', 'renewal-fails', '--final-status', 'past_due', '--json', '--start', '2026-01-01T00:00:00Z'], {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: out,
+    stderr: sink(),
+    kit,
+  });
+  assert.equal(code, 0);
+  assert.equal(JSON.parse(out.text).timeline.at(-1).status, 'past_due');
+});
+
+test('run renewal-fails without --final-status fails when the account leaves it past due', async () => {
+  const { kit } = makeKit({ dunningEndStatus: 'past_due' }, { statusTimeoutMs: 3000 });
+  const err = sink();
+  const code = await main(['run', 'renewal-fails', '--start', '2026-01-01T00:00:00Z', '--json'], {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: sink(),
+    stderr: err,
+    kit,
+  });
+  assert.equal(code, 1);
+  assert.match(err.text, /dunning-ended/);
 });

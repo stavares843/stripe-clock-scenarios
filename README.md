@@ -243,6 +243,7 @@ between the clock being ready and your webhook handler updating the database.
 npx stripe-clock-scenarios list
 npx stripe-clock-scenarios run trial-converts --price price_123
 npx stripe-clock-scenarios run renewal-fails --pause
+npx stripe-clock-scenarios run renewal-fails --final-status past_due --dunning-days 45
 npx stripe-clock-scenarios run dispute --evidence losing_evidence
 npx stripe-clock-scenarios sweep
 ```
@@ -253,6 +254,9 @@ npx stripe-clock-scenarios sweep
 | `--trial-days <n>` | Trial length for the trial scenarios, a whole number of days, 1 or more (default 7). |
 | `--immediate` | `trial-canceled`: cancel right away. |
 | `--evidence <value>` | `dispute`: `winning_evidence` or `losing_evidence`. |
+| `--retry-days <n>` | `renewal-fails`: `retryDays`, the fixed jump used only when the invoice has no `next_payment_attempt` (default 5). Whole days, 1 or more. |
+| `--dunning-days <n>` | `renewal-fails`: `dunningDays`, the latest a retry may be scheduled after the renewal (default 21). Whole days, 1 or more, and not less than `--retry-days`. |
+| `--final-status <list>` | `renewal-fails`: `finalStatus`, comma separated, from `canceled`, `unpaid`, `paused` and `past_due` (default `canceled,unpaid,paused`). Pass `past_due` if your account is set to leave the subscription past due when retries run out. |
 | `--start <iso date>` | Start time for the clock, such as `2026-03-01T00:00:00Z`. |
 | `--timeout <seconds>` | Max wait for each clock advance (default 120). When a long jump is split into several advances (see Caveats), this is the limit for each one, not for the whole jump. |
 | `--pause` | Wait for Enter after each step, so you can click around your app at each point in time. Needs a terminal on stdin (refused with exit code 2 otherwise). If the input closes while waiting (Ctrl+D), the run stops, cleans up and exits 1. |
@@ -260,7 +264,8 @@ npx stripe-clock-scenarios sweep
 | `--json` | Print the result as JSON. |
 
 A flag value that does not parse (a `--trial-days` of 0, a `--timeout` that is
-not a number, a `--start` that is not a date, an unknown `--evidence`) exits
+not a number, a `--start` that is not a date, an unknown `--evidence` or
+`--final-status`, a `--retry-days` above `--dunning-days`) exits
 with code 2 and the usage text, before anything is sent to Stripe.
 
 Ctrl+C (SIGINT) or SIGTERM stops the run at its next wait, deletes the clock,
