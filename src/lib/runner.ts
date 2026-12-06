@@ -134,14 +134,12 @@ export async function runScenario(scenarioOrName: ScenarioName | ScenarioDefinit
     data: {},
     notice: () => {},
   };
-  const timeline: ScenarioResult['timeline'] = [];
-  const notices: ScenarioResult['notices'] = [];
-  const result: ScenarioResult = { scenario: scenario.name, runId, ids: {}, timeline, notices, kept: Boolean(options.keep), cleanedUp: false };
-  let current: Step | null = null;
+  const result: ScenarioResult = { scenario: scenario.name, runId, ids: {}, timeline: [], notices: [], kept: Boolean(options.keep), cleanedUp: false };
+  const run: Run = { kit, ctx, options, result, report, current: null };
   /** Something the user should know about how a step ran, such as a fallback it took. */
   ctx.notice = (message) => {
-    notices.push({ step: current ? current.name : null, message });
-    report({ type: 'notice', step: current, message });
+    result.notices.push({ step: run.current ? run.current.name : null, message });
+    report({ type: 'notice', step: run.current, message });
   };
 
   // Nothing exists yet to clean up, so a refusal is thrown as is.
@@ -159,56 +157,7 @@ export async function runScenario(scenarioOrName: ScenarioName | ScenarioDefinit
     result.ids.priceId = ctx.priceInfo.priceId;
     if (ctx.maxStepSeconds == null) ctx.maxStepSeconds = maxStepForPrice(ctx.priceInfo.price);
 
-    for (let index = 0; index < steps.length; index += 1) {
-      const def = steps[index];
-      const step: Step = { index, name: def.name, description: def.description, expect: def.expect || null };
-      throwIfAborted(ctx.signal);
-      ctx.stepKey = `${index}-${def.name}`;
-      current = step;
-      report({ type: 'step:start', step });
-
-      try {
-        await def.run(ctx);
-      } catch (err) {
-        throw new ScenarioStepError(`Step "${def.name}" failed: ${messageOf(err)}`, { step, cause: err });
-      }
-
-      if (ctx.customer) result.ids.customerId = ctx.customer.customerId;
-      if (ctx.subscription) result.ids.subscriptionId = ctx.subscription.subscriptionId;
-
-      let subscription: Subscription | null = null;
-      if (ctx.subscription) {
-        subscription = await readSubscription(kit, ctx, def, step, ctx.subscription.subscriptionId);
-        ctx.subscription = { ...ctx.subscription, subscription, status: subscription.status };
-      }
-
-      const customer = ctx.customer ? await stripe.customers.retrieve(ctx.customer.customerId) : null;
-      step.frozenTime = ctx.clock!.frozenTime;
-      step.at = iso(ctx.clock!.frozenTime);
-      step.status = subscription ? subscription.status : null;
-      timeline.push({ name: step.name, at: step.at, frozenTime: step.frozenTime, status: step.status });
-      report({ type: 'step:done', step });
-
-      if (options.onStep) {
-        try {
-          const pending = Promise.resolve(
-            options.onStep({
-              step,
-              clock: ctx.clock!.clock,
-              customer,
-              subscription,
-              stripe,
-              ids: { ...result.ids },
-              data: { ...ctx.data },
-              signal: ctx.signal,
-            })
-          );
-          await raceAbort(pending, ctx.signal);
-        } catch (err) {
-          throw new ScenarioStepError(`onStep for "${def.name}" threw: ${messageOf(err)}`, { step, cause: err });
-        }
-      }
-    }
+    for (let index = 0; index < steps.length; index += 1) await runStep(run, steps[index], index);
   }
 
   let failed = false;
@@ -225,6 +174,57 @@ export async function runScenario(scenarioOrName: ScenarioName | ScenarioDefinit
     throw new ScenarioRunError(`Scenario passed but cleanup failed: ${cleanupErrors.map(messageOf).join('; ')}`, { result, cleanupErrors });
   }
   return result;
+}
+
+/** One run's state, shared by its steps. */
+interface Run {
+  kit: Kit;
+  ctx: ScenarioContext;
+  options: ScenarioOptions;
+  result: ScenarioResult;
+  report: Report;
+  current: Step | null;
+}
+
+/** Runs one step, reads the subscription it left, records it, and hands it to onStep. */
+async function runStep(run: Run, def: StepDefinition, index: number): Promise<void> {
+  const { kit, ctx, options, result, report } = run;
+  const step: Step = { index, name: def.name, description: def.description, expect: def.expect || null };
+  throwIfAborted(ctx.signal);
+  ctx.stepKey = `${index}-${def.name}`;
+  run.current = step;
+  report({ type: 'step:start', step });
+
+  try {
+    await def.run(ctx);
+  } catch (err) {
+    throw new ScenarioStepError(`Step "${def.name}" failed: ${messageOf(err)}`, { step, cause: err });
+  }
+
+  if (ctx.customer) result.ids.customerId = ctx.customer.customerId;
+  if (ctx.subscription) result.ids.subscriptionId = ctx.subscription.subscriptionId;
+
+  let subscription: Subscription | null = null;
+  if (ctx.subscription) {
+    subscription = await readSubscription(kit, ctx, def, step, ctx.subscription.subscriptionId);
+    ctx.subscription = { ...ctx.subscription, subscription, status: subscription.status };
+  }
+
+  const customer = ctx.customer ? await ctx.stripe.customers.retrieve(ctx.customer.customerId) : null;
+  const clock = ctx.clock!;
+  step.frozenTime = clock.frozenTime;
+  step.at = iso(clock.frozenTime);
+  step.status = subscription ? subscription.status : null;
+  result.timeline.push({ name: step.name, at: step.at, frozenTime: step.frozenTime, status: step.status });
+  report({ type: 'step:done', step });
+
+  if (!options.onStep) return;
+  const args = { step, clock: clock.clock, customer, subscription, stripe: ctx.stripe, ids: { ...result.ids }, data: { ...ctx.data }, signal: ctx.signal };
+  try {
+    await raceAbort(Promise.resolve(options.onStep(args)), ctx.signal);
+  } catch (err) {
+    throw new ScenarioStepError(`onStep for "${def.name}" threw: ${messageOf(err)}`, { step, cause: err });
+  }
 }
 
 /** Deletes the clock and archives a throwaway price; returns what failed instead of throwing. */

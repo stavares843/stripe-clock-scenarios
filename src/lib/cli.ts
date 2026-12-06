@@ -154,7 +154,6 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
   const env = io.env || process.env;
   const out = io.stdout || process.stdout;
   const err = io.stderr || process.stderr;
-  const run = io.runScenario || runScenario;
   const print = (line = '') => out.write(`${line}\n`);
 
   let parsed: { values: Record<string, any>; positionals: string[] };
@@ -236,44 +235,51 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
     return 1;
   }
 
+  const term: Terminal = { print, err, json: Boolean(values.json) };
   if (command === 'sweep') {
-    const doSweep = io.sweep || sweep;
-    try {
-      const result: SweepResult = await doSweep({ apiKey, kit: io.kit, olderThanSeconds, dryRun: Boolean(values['dry-run']) });
-      if (values.json) {
-        const errors = result.errors.map(({ what, id, message }) => ({ what, id, message }));
-        print(JSON.stringify({ ...result, errors }, null, 2));
-      } else {
-        const verb = result.dryRun ? 'Would' : 'Did';
-        print(`${verb} delete ${result.clocks.length} test clock(s): ${result.clocks.join(', ') || 'none'}`);
-        print(`${verb} archive ${result.prices.length} price(s): ${result.prices.join(', ') || 'none'}`);
-        print(`${verb} archive ${result.products.length} product(s): ${result.products.join(', ') || 'none'}`);
-      }
-      for (const e of result.errors) err.write(`  could not remove ${e.what} ${e.id}: ${e.message}\n`);
-      return result.errors.length ? 1 : 0;
-    } catch (e: any) {
-      err.write(`Sweep failed: ${e.message}\n`);
-      return 1;
-    }
+    return runSweepCommand(io.sweep || sweep, { apiKey, kit: io.kit, olderThanSeconds, dryRun: Boolean(values['dry-run']) }, term);
   }
-
   const options: ScenarioOptions = { apiKey, price: values.price, keep: values.keep, immediate: values.immediate, ...runOptions };
   if (io.kit) options.kit = io.kit;
+  return runRunCommand(io.runScenario || runScenario, scenarioName, options, {
+    term,
+    pause: values.pause ? { input: stdin, output: out } : null,
+    proc: io.process || process,
+    exit: io.exit || ((code: number) => process.exit(code)),
+  });
+}
 
-  options.onProgress = (event) => {
-    if (values.json) return;
-    if (event.type === 'step:start') print(`- ${event.step.name}: ${event.step.description}`);
-    if (event.type === 'step:done') {
-      print(`  clock ${event.step.at}  subscription ${event.step.status || 'n/a'}`);
+interface Terminal {
+  print(line?: string): void;
+  err: Writable;
+  json: boolean;
+}
+
+async function runSweepCommand(doSweep: NonNullable<CliIo['sweep']>, options: Parameters<typeof sweep>[0], { print, err, json }: Terminal): Promise<number> {
+  try {
+    const result: SweepResult = await doSweep(options);
+    if (json) {
+      const errors = result.errors.map(({ what, id, message }) => ({ what, id, message }));
+      print(JSON.stringify({ ...result, errors }, null, 2));
+    } else {
+      const verb = result.dryRun ? 'Would' : 'Did';
+      print(`${verb} delete ${result.clocks.length} test clock(s): ${result.clocks.join(', ') || 'none'}`);
+      print(`${verb} archive ${result.prices.length} price(s): ${result.prices.join(', ') || 'none'}`);
+      print(`${verb} archive ${result.products.length} product(s): ${result.products.join(', ') || 'none'}`);
     }
-    if (event.type === 'notice') print(`  note: ${event.message}`);
-    if (event.type === 'cleanup') print(`Deleted test clock ${event.clockId}`);
-  };
+    for (const e of result.errors) err.write(`  could not remove ${e.what} ${e.id}: ${e.message}\n`);
+    return result.errors.length ? 1 : 0;
+  } catch (e: any) {
+    err.write(`Sweep failed: ${e.message}\n`);
+    return 1;
+  }
+}
 
-  // Ctrl+C or a CI SIGTERM stops at the next wait and lets cleanup run, then exits 130; a second exits at once.
-  const proc: ProcessLike = io.process || process;
-  const exit = io.exit || ((code: number) => process.exit(code));
-  const controller = new AbortController();
+/**
+ * Ctrl+C or a CI SIGTERM aborts the controller, so the run stops at the next wait and cleanup runs;
+ * a second signal exits at once.
+ */
+function installSignalHandlers(proc: ProcessLike, exit: (code: number) => void, err: Writable, controller: AbortController) {
   let interrupted: string | null = null;
   const onSignal = (name: string) => {
     if (interrupted) {
@@ -289,15 +295,44 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
   const onSigterm = () => onSignal('SIGTERM');
   proc.on('SIGINT', onSigint);
   proc.on('SIGTERM', onSigterm);
+  return {
+    interrupted: () => interrupted,
+    onSigint,
+    remove() {
+      proc.removeListener('SIGINT', onSigint);
+      proc.removeListener('SIGTERM', onSigterm);
+    },
+  };
+}
+
+async function runRunCommand(
+  run: NonNullable<CliIo['runScenario']>,
+  scenarioName: string,
+  options: ScenarioOptions,
+  { term, pause, proc, exit }: { term: Terminal; pause: { input: unknown; output: unknown } | null; proc: ProcessLike; exit: (code: number) => void },
+): Promise<number> {
+  const { print, err, json } = term;
+  options.onProgress = (event) => {
+    if (json) return;
+    if (event.type === 'step:start') print(`- ${event.step.name}: ${event.step.description}`);
+    if (event.type === 'step:done') {
+      print(`  clock ${event.step.at}  subscription ${event.step.status || 'n/a'}`);
+    }
+    if (event.type === 'notice') print(`  note: ${event.message}`);
+    if (event.type === 'cleanup') print(`Deleted test clock ${event.clockId}`);
+  };
+
+  const controller = new AbortController();
+  const signals = installSignalHandlers(proc, exit, err, controller);
   options.signal = controller.signal;
-  if (values.pause) {
-    options.onStep = () => waitForEnter(stdin, out, { signal: controller.signal, onInterrupt: onSigint });
+  if (pause) {
+    options.onStep = () => waitForEnter(pause.input, pause.output, { signal: controller.signal, onInterrupt: signals.onSigint });
   }
 
   try {
     const result: ScenarioResult = await run(scenarioName as Parameters<typeof runScenario>[0], options);
-    if (interrupted) return 130;
-    if (values.json) print(JSON.stringify(result, null, 2));
+    if (signals.interrupted()) return 130;
+    if (json) print(JSON.stringify(result, null, 2));
     else {
       print(`Scenario ${result.scenario} passed.`);
       print(`  ids: ${JSON.stringify(result.ids)}`);
@@ -305,6 +340,7 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
     }
     return 0;
   } catch (e: any) {
+    const interrupted = signals.interrupted();
     if (interrupted) err.write(`Scenario ${scenarioName} interrupted by ${interrupted}.\n`);
     else err.write(`Scenario ${scenarioName} failed: ${e.message}\n`);
     if (e.cleanupErrors) {
@@ -316,7 +352,6 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
     }
     return interrupted ? 130 : 1;
   } finally {
-    proc.removeListener('SIGINT', onSigint);
-    proc.removeListener('SIGTERM', onSigterm);
+    signals.remove();
   }
 }

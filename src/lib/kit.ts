@@ -175,6 +175,79 @@ async function refuse<T>(fn: () => Promise<T>, message: string): Promise<T> {
   }
 }
 
+/**
+ * Listing clocks fails with a live key; an empty list has no livemode, so the balance is read too.
+ */
+async function verifyTestMode(stripe: StripeApi): Promise<true> {
+  const list = await refuse(
+    () => stripe.testHelpers.testClocks.list({ limit: 1 }),
+    'Could not list test clocks, so this client is not usable in test mode. Refusing to make any changes.'
+  );
+  if (!list || !Array.isArray(list.data)) {
+    throw new TestModeRequiredError('Listing test clocks returned an unexpected response. Refusing to make any changes.');
+  }
+  for (const clock of list.data) assertNotLive(clock, 'test clock');
+  const balance = await refuse(
+    () => stripe.balance.retrieve(),
+    'Could not read the balance to confirm test mode. Refusing to make any changes.'
+  );
+  if (!balance || balance.livemode !== false) {
+    throw new TestModeRequiredError(
+      `The balance did not report livemode: false (got ${balance ? String(balance.livemode) : 'no balance'}). Refusing to make any changes.`
+    );
+  }
+  return true;
+}
+
+async function listAll<T extends StripeObject>(resource: { list(params?: Record<string, unknown>): Promise<{ data: T[]; has_more?: boolean }> }, params?: Record<string, unknown>): Promise<T[]> {
+  const out: T[] = [];
+  let startingAfter: string | undefined;
+  for (;;) {
+    const page = await resource.list({ limit: 100, ...params, ...(startingAfter ? { starting_after: startingAfter } : {}) });
+    for (const item of page.data) out.push(assertNotLive(item));
+    if (!page.has_more || page.data.length === 0) return out;
+    startingAfter = page.data[page.data.length - 1].id;
+  }
+}
+
+/**
+ * Removes what killed or kept runs left: clocks by name prefix, and prices and products tagged
+ * created_by. olderThanSeconds keeps a run in progress elsewhere; nothing untagged is touched.
+ */
+async function sweepTagged(
+  { stripe, now, verify, cleanup }: { stripe: StripeApi; now: () => number; verify: () => Promise<true>; cleanup: (clockId: string) => Promise<unknown> },
+  { olderThanSeconds = DEFAULT_SWEEP_AGE_SECONDS, dryRun = false }: SweepOptions = {},
+): Promise<SweepResult> {
+  if (typeof olderThanSeconds !== 'number' || !Number.isFinite(olderThanSeconds) || olderThanSeconds < 0) {
+    throw new RangeError(`olderThanSeconds must be a finite number of seconds, 0 or more, got ${String(olderThanSeconds)}`);
+  }
+  await verify();
+  const cutoff = Math.floor(now() / 1000) - olderThanSeconds;
+  // An unknown age counts as old only when the caller asked to sweep everything.
+  const old = (obj: StripeObject): boolean => (typeof obj.created === 'number' ? obj.created <= cutoff : olderThanSeconds === 0);
+  const ours = (obj: StripeObject): boolean => obj.metadata?.created_by === CREATED_BY;
+
+  const clocks = (await listAll(stripe.testHelpers.testClocks))
+    .filter((c) => typeof c.name === 'string' && c.name.startsWith(CLOCK_NAME_PREFIX) && old(c))
+    .map((c) => c.id);
+  const prices = (await listAll(stripe.prices, { active: true })).filter((p) => ours(p) && old(p)).map((p) => p.id);
+  const products = (await listAll(stripe.products, { active: true })).filter((p) => ours(p) && old(p)).map((p) => p.id);
+
+  const result: SweepResult = { dryRun: Boolean(dryRun), clocks, prices, products, errors: [] };
+  if (dryRun) return result;
+  const attempt = async (what: string, id: string, fn: () => Promise<unknown>): Promise<void> => {
+    try {
+      await fn();
+    } catch (err: any) {
+      result.errors.push({ what, id, message: err && err.message, error: err });
+    }
+  };
+  for (const id of clocks) await attempt('test clock', id, () => cleanup(id));
+  for (const id of prices) await attempt('price', id, () => stripe.prices.update(id, { active: false }));
+  for (const id of products) await attempt('product', id, () => stripe.products.update(id, { active: false }));
+  return result;
+}
+
 // So runScenario can tell a real kit from a look-alike that would skip the guards.
 const KITS = new WeakSet<object>();
 
@@ -203,47 +276,27 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
     ? (options.client as StripeApi)
     : new (loadStripe())(apiKey, { appInfo: { name: 'stripe-clock-scenarios' }, ...(options.stripeConfig || {}) });
 
+  // The probe runs once per kit; a failed one runs again on the next call.
+  let verified: Promise<true> | null = null;
+  const verify = (): Promise<true> => {
+    if (!verified) {
+      verified = verifyTestMode(stripe);
+      verified.catch(() => {
+        verified = null;
+      });
+    }
+    return verified;
+  };
+
   // options.signal is every wait's default; a method's own signal overrides it, and null turns it off.
   const signalFor = (s: AbortSignal | null | undefined) => (s === undefined ? options.signal : s);
   const poll = <T>(check: () => T | Promise<T>, opts?: PollOptions): Promise<NonNullable<T>> =>
     pollUntil(check, { sleep, now, ...definedOnly(opts), signal: signalFor(opts && opts.signal) });
 
-  // Listing clocks fails with a live key; an empty list has no livemode, so the balance is read too.
-  // A failed probe runs again on the next call.
-  let verified: Promise<true> | null = null;
-  function verifyTestMode(): Promise<true> {
-    if (!verified) {
-      verified = (async () => {
-        const list = await refuse(
-          () => stripe.testHelpers.testClocks.list({ limit: 1 }),
-          'Could not list test clocks, so this client is not usable in test mode. Refusing to make any changes.'
-        );
-        if (!list || !Array.isArray(list.data)) {
-          throw new TestModeRequiredError('Listing test clocks returned an unexpected response. Refusing to make any changes.');
-        }
-        for (const clock of list.data) assertNotLive(clock, 'test clock');
-        const balance = await refuse(
-          () => stripe.balance.retrieve(),
-          'Could not read the balance to confirm test mode. Refusing to make any changes.'
-        );
-        if (!balance || balance.livemode !== false) {
-          throw new TestModeRequiredError(
-            `The balance did not report livemode: false (got ${balance ? String(balance.livemode) : 'no balance'}). Refusing to make any changes.`
-          );
-        }
-        return true as const;
-      })();
-      verified.catch(() => {
-        verified = null;
-      });
-    }
-    return verified!;
-  }
-
   async function createClock(frozenTime: TimeInput = new Date(now()), { name, idempotencyKey }: { name?: string; idempotencyKey?: string } = {}): Promise<ClockResult> {
     const frozen = toUnix(frozenTime);
     const reqOpts = requestOptions(idempotencyKey);
-    await verifyTestMode();
+    await verify();
     const clock = assertNotLive(
       await stripe.testHelpers.testClocks.create(
         {
@@ -260,7 +313,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
   async function setPaymentMethod(customer: CustomerRef, paymentMethod: string, { idempotencyKey }: { idempotencyKey?: string } = {}): Promise<PaymentMethodResult> {
     const customerId = idOf(customer, 'customerId', 'customer');
     const reqOpts = requestOptions(idempotencyKey);
-    await verifyTestMode();
+    await verify();
     // Test tokens such as pm_card_visa turn into a new pm_... id when attached.
     const attached = assertNotLive(
       await stripe.paymentMethods.attach(paymentMethod, { customer: customerId }, ...reqOpts),
@@ -281,7 +334,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
   ): Promise<CustomerResult> {
     const clockId = idOf(clock, 'clockId', 'test clock');
     const reqOpts = requestOptions(idempotencyKey);
-    await verifyTestMode();
+    await verify();
     const customer = assertNotLive(
       await stripe.customers.create(
         {
@@ -313,7 +366,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
     const reqOpts = requestOptions(idempotencyKey);
     const body: Record<string, any> = { customer: customerId, items: [{ price: priceId }], ...(params || {}) };
     body.metadata = tag(body.metadata);
-    await verifyTestMode();
+    await verify();
     if (trialEnd != null) body.trial_end = toUnix(trialEnd);
     else if (trialDays) body.trial_period_days = trialDays;
     const subscription = assertNotLive(await stripe.subscriptions.create(body, ...reqOpts), 'subscription');
@@ -362,7 +415,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
   ): Promise<AdvanceResult> {
     const clockId = idOf(clock, 'clockId', 'test clock');
     const target = toUnix(to);
-    await verifyTestMode();
+    await verify();
     let current = await retrieveClock(clockId);
     if (current.status !== 'ready') {
       current = await waitForClockReady(clockId, { timeoutMs, intervalMs, signal });
@@ -412,7 +465,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
     price?: PriceRef; currency?: string; unitAmount?: number; interval?: 'day' | 'week' | 'month' | 'year'; productName?: string; idempotencyKey?: string;
   } = {}): Promise<PriceInfo> {
     const reqOpts = requestOptions(idempotencyKey);
-    await verifyTestMode();
+    await verify();
     if (price) {
       const priceId = idOf(price, 'priceId', 'price');
       const existing = assertNotLive(await stripe.prices.retrieve(priceId), 'price');
@@ -437,7 +490,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
   /** Products with prices cannot be deleted, so throwaway ones are archived instead. */
   async function archivePrice(priceInfo: PriceInfo | null | undefined): Promise<{ archived: boolean; priceId?: string; productId?: string | null }> {
     if (!priceInfo || !priceInfo.created) return { archived: false };
-    await verifyTestMode();
+    await verify();
     await stripe.prices.update(priceInfo.priceId, { active: false });
     if (priceInfo.productId) await stripe.products.update(priceInfo.productId, { active: false });
     return { archived: true, priceId: priceInfo.priceId, productId: priceInfo.productId };
@@ -454,7 +507,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
     { timeoutMs = Math.max(settings.cleanupWaitMs, settings.advanceTimeoutMs), intervalMs = settings.pollIntervalMs }: { timeoutMs?: number; intervalMs?: number } = {},
   ): Promise<CleanupResult> {
     const clockId = idOf(clock, 'clockId', 'test clock');
-    await verifyTestMode();
+    await verify();
     try {
       const current = await retrieveClock(clockId);
       if (current.status === 'advancing') {
@@ -475,52 +528,6 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
         await sleep(intervalMs);
       }
     }
-  }
-
-  async function listAll<T extends StripeObject>(resource: { list(params?: Record<string, unknown>): Promise<{ data: T[]; has_more?: boolean }> }, params?: Record<string, unknown>): Promise<T[]> {
-    const out: T[] = [];
-    let startingAfter: string | undefined;
-    for (;;) {
-      const page = await resource.list({ limit: 100, ...params, ...(startingAfter ? { starting_after: startingAfter } : {}) });
-      for (const item of page.data) out.push(assertNotLive(item));
-      if (!page.has_more || page.data.length === 0) return out;
-      startingAfter = page.data[page.data.length - 1].id;
-    }
-  }
-
-  /**
-   * Removes what killed or kept runs left: clocks by name prefix, and prices and products tagged
-   * created_by. olderThanSeconds keeps a run in progress elsewhere; nothing untagged is touched.
-   */
-  async function sweep({ olderThanSeconds = DEFAULT_SWEEP_AGE_SECONDS, dryRun = false }: SweepOptions = {}): Promise<SweepResult> {
-    if (typeof olderThanSeconds !== 'number' || !Number.isFinite(olderThanSeconds) || olderThanSeconds < 0) {
-      throw new RangeError(`olderThanSeconds must be a finite number of seconds, 0 or more, got ${String(olderThanSeconds)}`);
-    }
-    await verifyTestMode();
-    const cutoff = Math.floor(now() / 1000) - olderThanSeconds;
-    // An unknown age counts as old only when the caller asked to sweep everything.
-    const old = (obj: StripeObject): boolean => (typeof obj.created === 'number' ? obj.created <= cutoff : olderThanSeconds === 0);
-    const ours = (obj: StripeObject): boolean => obj.metadata?.created_by === CREATED_BY;
-
-    const clocks = (await listAll(stripe.testHelpers.testClocks))
-      .filter((c) => typeof c.name === 'string' && c.name.startsWith(CLOCK_NAME_PREFIX) && old(c))
-      .map((c) => c.id);
-    const prices = (await listAll(stripe.prices, { active: true })).filter((p) => ours(p) && old(p)).map((p) => p.id);
-    const products = (await listAll(stripe.products, { active: true })).filter((p) => ours(p) && old(p)).map((p) => p.id);
-
-    const result: SweepResult = { dryRun: Boolean(dryRun), clocks, prices, products, errors: [] };
-    if (dryRun) return result;
-    const attempt = async (what: string, id: string, fn: () => Promise<unknown>): Promise<void> => {
-      try {
-        await fn();
-      } catch (err: any) {
-        result.errors.push({ what, id, message: err && err.message, error: err });
-      }
-    };
-    for (const id of clocks) await attempt('test clock', id, () => cleanup(id));
-    for (const id of prices) await attempt('price', id, () => stripe.prices.update(id, { active: false }));
-    for (const id of products) await attempt('product', id, () => stripe.products.update(id, { active: false }));
-    return result;
   }
 
   /** Waits until one of the customer's charges carries a dispute. */
@@ -544,7 +551,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
   }
 
   const kit = {
-    verifyTestMode,
+    verifyTestMode: verify,
     createClock,
     createCustomerOnClock,
     setPaymentMethod,
@@ -555,7 +562,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
     ensurePrice,
     archivePrice,
     cleanup,
-    sweep,
+    sweep: (opts?: SweepOptions) => sweepTagged({ stripe, now, verify, cleanup }, opts),
     findDispute,
     pollUntil: poll,
     settings,
