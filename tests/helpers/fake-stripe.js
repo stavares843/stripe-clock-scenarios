@@ -562,6 +562,14 @@ function createFakeStripe(config = {}) {
         return { object: 'list', data: [payment], has_more: false };
       },
     },
+    balance: {
+      async retrieve() {
+        record('balance.retrieve');
+        // balanceLivemode lets a test hand back any value, missing included.
+        const livemode = 'balanceLivemode' in config ? config.balanceLivemode : Boolean(config.liveKey);
+        return { object: 'balance', livemode, available: [], pending: [] };
+      },
+    },
     disputes: {
       async list(params) {
         record('disputes.list', params);

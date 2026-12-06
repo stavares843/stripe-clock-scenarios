@@ -190,3 +190,68 @@ test('the kit never prints the key when logged or serialized', () => {
     }
   }
 });
+
+test('the probe also reads the balance and refuses unless it says livemode: false', async () => {
+  for (const balanceLivemode of [true, undefined, null, 'false']) {
+    const stripe = createFakeStripe({ balanceLivemode });
+    const kit = createKit({ apiKey: 'sk_test_x', client: stripe });
+    await assert.rejects(kit.createClock(1767225600), (err) => {
+      assert.ok(err instanceof TestModeRequiredError);
+      assert.match(err.message, /balance did not report livemode: false/);
+      return true;
+    });
+    assert.deepEqual(stripe.calls.map((c) => c.name), ['testClocks.list', 'balance.retrieve']);
+  }
+});
+
+test('an empty test clock list is not enough on its own: the balance is checked too', async () => {
+  // The list has nothing whose livemode could be read.
+  const stripe = createFakeStripe({ balanceLivemode: true });
+  assert.deepEqual((await stripe.testHelpers.testClocks.list({ limit: 1 })).data, []);
+  stripe.calls.length = 0;
+  await assert.rejects(runScenario('trial-converts', { apiKey: 'sk_test_x', client: stripe }), TestModeRequiredError);
+  assert.deepEqual(stripe.calls.map((c) => c.name), ['testClocks.list', 'balance.retrieve']);
+});
+
+test('a balance read that fails is a refusal', async () => {
+  const stripe = createFakeStripe({ fail: { 'balance.retrieve': new Error('permission denied') } });
+  const kit = createKit({ apiKey: 'rk_test_x', client: stripe });
+  await assert.rejects(kit.ensurePrice(), (err) => {
+    assert.ok(err instanceof TestModeRequiredError);
+    assert.match(err.message, /Could not read the balance.*permission denied/);
+    return true;
+  });
+  assert.ok(!stripe.calls.some((c) => c.name === 'prices.create'));
+});
+
+test('a live clock in the probe\'s list stops the kit before the balance read or any write', async () => {
+  const stripe = createFakeStripe({ liveClock: true });
+  await stripe.testHelpers.testClocks.create({ frozen_time: 1767225600, name: 'somebody else' });
+  stripe.calls.length = 0;
+  const kit = createKit({ apiKey: 'sk_test_x', client: stripe });
+  await assert.rejects(kit.createClock(1767225600), (err) => {
+    assert.ok(err instanceof TestModeRequiredError);
+    assert.match(err.message, /live mode test clock/);
+    return true;
+  });
+  assert.deepEqual(stripe.calls.map((c) => c.name), ['testClocks.list']);
+});
+
+test('a probe that failed runs again on the next call instead of staying failed', async () => {
+  let failures = 1;
+  const { kit, stripe } = makeKit({
+    fail: { 'testClocks.list': () => (failures-- > 0 ? new Error('connection reset') : null) },
+  });
+  await assert.rejects(kit.createClock(1767225600), (err) => {
+    assert.ok(err instanceof TestModeRequiredError);
+    assert.match(err.message, /connection reset/);
+    return true;
+  });
+  assert.ok(!stripe.calls.some((c) => c.name === 'testClocks.create'));
+  const clock = await kit.createClock(1767225600);
+  assert.match(clock.clockId, /^clock_/);
+  assert.equal(stripe.calls.filter((c) => c.name === 'testClocks.list').length, 2);
+  // Once it has passed it is not repeated.
+  await kit.createClock(1767225600);
+  assert.equal(stripe.calls.filter((c) => c.name === 'testClocks.list').length, 2);
+});

@@ -28,9 +28,11 @@ await runScenario('renewal-fails', {
 It only runs with a **test mode** key. An `apiKey` that does not start with
 `sk_test_` or `rk_test_` is refused before any request is made. If you pass
 your own Stripe `client`, the key inside it is checked the same way, also
-before any request. Then, before the first write, the kit makes one read-only
-call that only works in test mode (listing test clocks) and refuses to go on
-if it fails. A scenario creates its test clock before anything else, so the
+before any request. Then, before the first write, the kit makes two read-only
+calls and refuses to go on if either fails: it lists test clocks, which only
+works in test mode, and it reads the balance, which must report
+`livemode: false`. The balance read covers an account with no test clocks,
+where the list has nothing whose `livemode` could be checked. A scenario creates its test clock before anything else, so the
 product and price are never created on a client that fails that check. A
 `kit` passed to `runScenario` must come from `createKit`, which runs the same
 checks.
