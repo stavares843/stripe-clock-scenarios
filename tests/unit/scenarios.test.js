@@ -192,3 +192,96 @@ test('unknown scenario names are rejected with the list of valid ones', async ()
   const { kit } = makeKit();
   await assert.rejects(runScenario('trial-explodes', { kit }), /Available: trial-converts, trial-canceled, renewal-fails, dispute/);
 });
+
+const { scenarios } = require('../../lib/scenarios');
+
+test('trial-converts: renewed sees a new, paid subscription_cycle invoice', async () => {
+  const { seen } = await run('trial-converts');
+  const byName = Object.fromEntries(seen.map((s) => [s.step.name, s.subscription.latest_invoice]));
+  assert.equal(byName['trial-ended'].status, 'paid');
+  assert.equal(byName['trial-ended'].amount_due, 1500);
+  assert.notEqual(byName.renewed.id, byName['trial-ended'].id);
+  assert.equal(byName.renewed.billing_reason, 'subscription_cycle');
+  assert.equal(byName.renewed.status, 'paid');
+});
+
+test('renewal-fails: retrying sees more than one attempt on the renewal invoice', async () => {
+  const { seen } = await run('renewal-fails');
+  const retrying = seen.find((s) => s.step.name === 'retrying').subscription.latest_invoice;
+  assert.ok(retrying.attempt_count > 1);
+  assert.equal(retrying.status, 'open');
+});
+
+test('renewal-fails: the retrying check fails when no retry has happened yet', async () => {
+  // The fake retries every 2 days; one day after the renewal there is one attempt.
+  const { kit, stripe } = makeKit();
+  await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, retryDays: 1, statusTimeoutMs: 3000 }), (err) => {
+    assert.equal(err.step.name, 'retrying');
+    assert.match(err.message, /check failed: .*attempt_count 1/);
+    return true;
+  });
+  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+});
+
+test('trial-canceled: the check fails when the customer was charged', async () => {
+  for (const immediate of [false, true]) {
+    const { kit } = makeKit({ trialInvoiceAmount: 900 });
+    await assert.rejects(runScenario('trial-canceled', { kit, startTime: T0, immediate, statusTimeoutMs: 3000 }), (err) => {
+      assert.equal(err.step.name, immediate ? 'cancel-requested' : 'trial-ended');
+      assert.match(err.message, /expected no successful charges, found ch_/);
+      return true;
+    });
+  }
+});
+
+test('trial-canceled: the customer has no successful charges at the end', async () => {
+  const { seen, stripe } = await run('trial-canceled');
+  const last = seen.at(-1);
+  const charges = await stripe.charges.list({ customer: last.ids.customerId });
+  assert.deepEqual(charges.data, []);
+});
+
+/** The scenario with one step's clock jumps turned into no-ops. */
+function withoutJump(name, stepName) {
+  const original = scenarios[name];
+  return {
+    ...original,
+    steps(options) {
+      return original.steps(options).map((def) => {
+        if (def.name !== stepName) return def;
+        return {
+          ...def,
+          run(ctx) {
+            const noJumpKit = Object.create(ctx.kit, {
+              advance: {
+                value: async () => ({ ...ctx.clock, jumps: 0 }),
+              },
+            });
+            const proxy = new Proxy(ctx, { get: (target, key) => (key === 'kit' ? noJumpKit : target[key]) });
+            return def.run(proxy);
+          },
+        };
+      });
+    },
+  };
+}
+
+const JUMPS_THAT_MATTER = [
+  ['trial-converts', 'trial-ended'],
+  ['trial-converts', 'renewed'],
+  ['trial-canceled', 'trial-ended'],
+  ['renewal-fails', 'renewal-failed'],
+  ['renewal-fails', 'retrying'],
+  ['renewal-fails', 'dunning-ended'],
+];
+
+for (const [name, stepName] of JUMPS_THAT_MATTER) {
+  test(`${name}: removing the "${stepName}" jump fails that step`, async () => {
+    const { kit, stripe } = makeKit();
+    await assert.rejects(runScenario(withoutJump(name, stepName), { kit, startTime: T0, statusTimeoutMs: 3000 }), (err) => {
+      assert.equal(err.step.name, stepName);
+      return true;
+    });
+    assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+  });
+}

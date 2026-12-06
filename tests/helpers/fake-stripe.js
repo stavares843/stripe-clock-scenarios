@@ -4,10 +4,19 @@
 // It models just enough billing behaviour (trials, renewals, a failing card,
 // dunning, disputes) for the scenarios to walk through their steps, and it
 // records every call so tests can assert order.
+//
+// Billing is derived from the clock's frozen_time on every read: an invoice
+// at subscription creation, one at the trial end, one per 30 day period after
+// that. A charge on pm_card_chargeCustomerFail fails and is retried every
+// RETRY_EVERY until DUNNING has passed, then the subscription ends.
 
 const DAY = 86400;
 const PERIOD = 30 * DAY;
 const DUNNING = 14 * DAY;
+const RETRY_EVERY = 2 * DAY;
+const AMOUNT = 1500;
+const FAILING = 'pm_card_chargeCustomerFail';
+const DISPUTING = 'pm_card_createDispute';
 
 function stripeError(message, extra) {
   return Object.assign(new Error(message), extra);
@@ -72,24 +81,105 @@ function createFakeStripe(config = {}) {
     return anchor + (Math.floor((t - anchor) / PERIOD) + 1) * PERIOD;
   }
 
-  function statusOf(sub) {
-    if (config.subscriptionStatus) return config.subscriptionStatus(sub, nowFor(sub));
-    const t = nowFor(sub);
-    if (sub.canceled) return 'canceled';
-    if (sub.trial_end && t < sub.trial_end) return 'trialing';
-    if (sub.cancel_at_period_end && sub.trial_end && t >= sub.trial_end) return 'canceled';
+  /** The customer's default card at clock time `at` (the last one set at or before it). */
+  function tokenAt(customer, at) {
+    let token = null;
+    for (const entry of customer.tokens) if (entry.at <= at) token = entry.token;
+    return token;
+  }
+
+  /**
+   * Every invoice the subscription has at clock time `t`, oldest first, plus
+   * when and how the subscription ended, if it has.
+   */
+  function billing(sub, t) {
     const customer = state.customers.get(sub.customer);
-    const token = customer.default_token;
-    if (token === 'pm_card_chargeCustomerFail' && customer.swapped_at != null) {
-      const failedRenewal = periodEndAt(sub, customer.swapped_at);
-      if (t >= failedRenewal + DUNNING) return config.dunningEndStatus || 'canceled';
-      if (t >= failedRenewal) return 'past_due';
+    const invoices = [sub.firstInvoice];
+    let endedAt = null;
+    let endStatus = null;
+    if (sub.canceled_at != null) {
+      endedAt = sub.canceled_at;
+      endStatus = 'canceled';
     }
+    const boundaries = [];
+    if (sub.trial_end) boundaries.push(sub.trial_end);
+    let next = sub.trial_end ? sub.trial_end + PERIOD : sub.start + PERIOD;
+    while (next <= t) {
+      boundaries.push(next);
+      next += PERIOD;
+    }
+    for (const b of boundaries) {
+      if (b > t) break;
+      if (endedAt != null && b >= endedAt) break;
+      if (sub.cancel_at_period_end && sub.cancel_requested_at != null && sub.cancel_requested_at < b) {
+        endedAt = b;
+        endStatus = 'canceled';
+        break;
+      }
+      const token = tokenAt(customer, b);
+      const invoice = {
+        id: `in_${sub.id}_${invoices.length}`,
+        created: b,
+        billing_reason: 'subscription_cycle',
+        amount_due: AMOUNT,
+        attempts: [{ at: b, token, ok: token !== FAILING }],
+      };
+      invoices.push(invoice);
+      if (token === FAILING) {
+        for (let r = b + RETRY_EVERY; r <= b + DUNNING && r <= t; r += RETRY_EVERY) {
+          const retryToken = tokenAt(customer, r);
+          invoice.attempts.push({ at: r, token: retryToken, ok: retryToken !== FAILING });
+          if (retryToken !== FAILING) break;
+        }
+        const paid = invoice.attempts.some((a) => a.ok);
+        if (!paid && t >= b + DUNNING) {
+          endedAt = b + DUNNING;
+          endStatus = config.dunningEndStatus || 'canceled';
+          break;
+        }
+      }
+    }
+    return { invoices, endedAt, endStatus };
+  }
+
+  function invoiceView(sub, invoice, t) {
+    const paid = invoice.amount_due === 0 || invoice.attempts.some((a) => a.ok);
+    let nextAttempt = null;
+    if (!paid) {
+      const after = invoice.attempts[invoice.attempts.length - 1].at + RETRY_EVERY;
+      if (after <= invoice.created + DUNNING && after > t) nextAttempt = after;
+    }
+    return {
+      id: invoice.id,
+      object: 'invoice',
+      livemode: false,
+      subscription: sub.id,
+      customer: sub.customer,
+      created: invoice.created,
+      billing_reason: invoice.billing_reason,
+      amount_due: invoice.amount_due,
+      status: paid ? 'paid' : 'open',
+      attempt_count: invoice.attempts.length,
+      next_payment_attempt: nextAttempt,
+    };
+  }
+
+  function statusOf(sub) {
+    const t = nowFor(sub);
+    if (config.subscriptionStatus) return config.subscriptionStatus(sub, t);
+    const { invoices, endedAt, endStatus } = billing(sub, t);
+    if (endedAt != null && t >= endedAt) return endStatus;
+    if (sub.trial_end && t < sub.trial_end) return 'trialing';
+    const latest = invoiceView(sub, invoices[invoices.length - 1], t);
+    if (latest.status === 'open') return 'past_due';
     return 'active';
   }
 
-  function view(sub) {
+  function view(sub, params) {
     const t = nowFor(sub);
+    const { invoices } = billing(sub, t);
+    const latest = invoiceView(sub, invoices[invoices.length - 1], t);
+    const expand = (params && params.expand) || [];
     return {
       id: sub.id,
       object: 'subscription',
@@ -98,11 +188,39 @@ function createFakeStripe(config = {}) {
       status: statusOf(sub),
       trial_end: sub.trial_end || null,
       cancel_at_period_end: Boolean(sub.cancel_at_period_end),
+      metadata: sub.metadata || {},
       items: { data: [{ price: { id: sub.price }, current_period_end: periodEndAt(sub, t) }] },
-      latest_invoice: { id: `in_for_${sub.id}`, status: 'paid' },
+      latest_invoice: expand.includes('latest_invoice') ? latest : latest.id,
     };
   }
 
+  /** Every charge attempt on the customer's invoices, at the clock's current time. */
+  function chargesFor(customerId) {
+    const charges = [];
+    for (const sub of state.subs.values()) {
+      if (sub.customer !== customerId) continue;
+      const t = nowFor(sub);
+      for (const invoice of billing(sub, t).invoices) {
+        if (invoice.amount_due === 0) continue;
+        invoice.attempts.forEach((attempt, n) => {
+          charges.push({
+            id: `ch_${invoice.id}_${n + 1}`,
+            object: 'charge',
+            livemode: false,
+            customer: customerId,
+            invoice: invoice.id,
+            created: attempt.at,
+            amount: invoice.amount_due,
+            status: attempt.ok ? 'succeeded' : 'failed',
+            paid: attempt.ok,
+            token: attempt.token,
+            clockTime: t,
+          });
+        });
+      }
+    }
+    return charges.reverse();
+  }
   const stripe = {
     calls,
     state,
@@ -189,7 +307,16 @@ function createFakeStripe(config = {}) {
     customers: {
       async create(params) {
         record('customers.create', params);
-        const c = { id: nextId('cus'), object: 'customer', livemode: false, test_clock: params.test_clock, email: params.email, invoice_settings: {} };
+        const c = {
+          id: nextId('cus'),
+          object: 'customer',
+          livemode: false,
+          test_clock: params.test_clock,
+          email: params.email,
+          metadata: params.metadata || {},
+          invoice_settings: {},
+          tokens: [],
+        };
         state.customers.set(c.id, c);
         return { ...c };
       },
@@ -198,16 +325,15 @@ function createFakeStripe(config = {}) {
         const c = state.customers.get(id);
         const pmId = params.invoice_settings && params.invoice_settings.default_payment_method;
         if (pmId) {
-          const token = state.pms.get(pmId);
-          if (c.default_token) c.swapped_at = clockOfCustomer(id).frozen_time;
-          c.default_token = token;
+          c.tokens.push({ token: state.pms.get(pmId), at: clockOfCustomer(id).frozen_time });
           c.invoice_settings = { default_payment_method: pmId };
         }
         return { ...c };
       },
       async retrieve(id) {
         record('customers.retrieve', id);
-        return { ...state.customers.get(id) };
+        const { tokens, ...customer } = state.customers.get(id);
+        return customer;
       },
     },
     paymentMethods: {
@@ -227,30 +353,44 @@ function createFakeStripe(config = {}) {
         record('subscriptions.create', params);
         const customer = state.customers.get(params.customer);
         const start = state.clocks.get(customer.test_clock).frozen_time;
+        const trialEnd = params.trial_period_days ? start + params.trial_period_days * DAY : params.trial_end || null;
+        const id = nextId('sub');
+        const token = tokenAt(customer, start);
+        // trialInvoiceAmount: a misbehaving setup that charges up front despite the trial.
+        const amount = trialEnd ? config.trialInvoiceAmount || 0 : AMOUNT;
         const sub = {
-          id: nextId('sub'),
+          id,
           customer: params.customer,
           price: params.items[0].price,
           start,
-          trial_end: params.trial_period_days ? start + params.trial_period_days * DAY : params.trial_end || null,
+          trial_end: trialEnd,
+          metadata: params.metadata,
+          firstInvoice: {
+            id: `in_${id}_0`,
+            created: start,
+            billing_reason: 'subscription_create',
+            amount_due: amount,
+            attempts: amount ? [{ at: start, token, ok: token !== FAILING }] : [],
+          },
         };
         state.subs.set(sub.id, sub);
-        return view(sub);
+        return view(sub, params);
       },
       async retrieve(id, params) {
         record('subscriptions.retrieve', { id, ...(params || {}) });
-        return view(state.subs.get(id));
+        return view(state.subs.get(id), params);
       },
       async update(id, params) {
         record('subscriptions.update', { id, ...params });
         const sub = state.subs.get(id);
         Object.assign(sub, params);
-        return view(sub);
+        if (params.cancel_at_period_end) sub.cancel_requested_at = nowFor(sub);
+        return view(sub, params);
       },
       async cancel(id) {
         record('subscriptions.cancel', id);
         const sub = state.subs.get(id);
-        sub.canceled = true;
+        sub.canceled_at = nowFor(sub);
         return view(sub);
       },
     },
@@ -314,13 +454,25 @@ function createFakeStripe(config = {}) {
     charges: {
       async list(params) {
         record('charges.list', params);
-        const c = state.customers.get(params.customer);
-        if (c.default_token !== 'pm_card_createDispute') return { data: [] };
-        const chargeId = `ch_for_${c.id}`;
-        if (!state.disputes.has(chargeId)) {
-          state.disputes.set(chargeId, { id: `dp_for_${c.id}`, object: 'dispute', livemode: false, charge: chargeId, status: 'needs_response', reason: 'fraudulent' });
+        const data = [];
+        for (const charge of chargesFor(params.customer)) {
+          const { token, clockTime, ...visible } = charge;
+          // pm_card_createDispute: the successful charge is disputed, after
+          // disputeAfterSeconds of clock time (0 by default).
+          const disputed = charge.paid && token === DISPUTING && clockTime - charge.created >= (config.disputeAfterSeconds || 0);
+          if (disputed && !state.disputes.has(charge.id)) {
+            state.disputes.set(charge.id, {
+              id: `dp_${charge.id}`,
+              object: 'dispute',
+              livemode: false,
+              charge: charge.id,
+              status: 'needs_response',
+              reason: 'fraudulent',
+            });
+          }
+          data.push({ ...visible, disputed: state.disputes.has(charge.id) });
         }
-        return { data: [{ id: chargeId, disputed: true }] };
+        return { object: 'list', data: data.slice(0, params.limit || 10), has_more: data.length > (params.limit || 10) };
       },
     },
     disputes: {

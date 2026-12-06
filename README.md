@@ -53,8 +53,10 @@ npm install --save-dev stripe-clock-scenarios stripe
 | `dispute` | The first charge succeeds and is then disputed as fraudulent. Optionally submits test evidence to close it as won or lost. |
 
 Each scenario is a list of steps. After every step the runner waits for the
-subscription to reach the status in the "Expect" column, then calls your
-`onStep` callback, and only moves on once that callback resolves. `T0` is the
+subscription to reach the status in the "Expect" column, and for any check
+listed there (an invoice paid, a retry made) to hold, then calls your
+`onStep` callback, and only moves on once that callback resolves. A check
+that does not hold within `statusTimeoutMs` fails the step. `T0` is the
 clock's start time (now, unless you pass `startTime`).
 
 ### trial-converts
@@ -65,8 +67,8 @@ Options: `trialDays` (default 7).
 | --- | --- | --- | --- |
 | `setup` | `T0` | Customer with `pm_card_visa`, subscription with a trial. | `trialing` |
 | `trial-will-end` | trial end minus 2 days | `customer.subscription.trial_will_end` is sent (3 days before the end by default). Skipped for trials of 3 days or less, where Stripe sends it at creation. | `trialing` |
-| `trial-ended` | trial end plus 2 hours | The first paid invoice is created, finalized and charged. | `active` |
-| `renewed` | next period end plus 2 hours | The renewal invoice is created and paid. | `active` |
+| `trial-ended` | trial end plus 2 hours | The first paid invoice is created, finalized and charged. | `active`, and `latest_invoice.status` is `paid` |
+| `renewed` | next period end plus 2 hours | The renewal invoice is created and paid. | `active`, and `latest_invoice` is a new invoice (not the one from `trial-ended`) with `billing_reason` `subscription_cycle` and `status` `paid` |
 
 The 2 hour margin is there because Stripe keeps a subscription's new invoice
 as a draft for about an hour before it finalizes and charges it.
@@ -78,8 +80,8 @@ Options: `trialDays` (default 7), `immediate` (default `false`).
 | Step | Clock moves to | What happens in Stripe | Expect |
 | --- | --- | --- | --- |
 | `setup` | `T0` | Customer with `pm_card_visa`, subscription with a trial. | `trialing` |
-| `cancel-requested` | halfway through the trial | `cancel_at_period_end: true` is set. With `immediate: true` the subscription is canceled right away instead. | `trialing` (`canceled` if immediate) |
-| `trial-ended` | trial end plus 2 hours | The subscription ends without a charge. Not run when `immediate` is set. | `canceled` |
+| `cancel-requested` | halfway through the trial | `cancel_at_period_end: true` is set. With `immediate: true` the subscription is canceled right away instead. | `trialing` (`canceled`, and no successful charges for the customer, if immediate) |
+| `trial-ended` | trial end plus 2 hours | The subscription ends without a charge. Not run when `immediate` is set. | `canceled`, and no successful charges for the customer |
 
 ### renewal-fails
 
@@ -91,7 +93,7 @@ Options: `retryDays` (default 5), `dunningDays` (default 21),
 | `setup` | `T0` | Customer with `pm_card_visa`, subscription with no trial. The first invoice is paid. | `active` |
 | `card-starts-failing` | (no move) | `pm_card_chargeCustomerFail` is attached and made the default. It attaches fine but every charge on it fails. | `active` |
 | `renewal-failed` | renewal plus 2 hours | The renewal invoice is charged and fails: `invoice.payment_failed`. | `past_due` |
-| `retrying` | renewal plus `retryDays` | Stripe has retried per your retry settings. Still failing. | `past_due` |
+| `retrying` | renewal plus `retryDays` | Stripe has retried per your retry settings. Still failing. | `past_due`, and `latest_invoice.attempt_count` above 1 |
 | `dunning-ended` | renewal plus `dunningDays` | Retries are exhausted. What happens now is your account's setting under Billing, "Manage failed payments": cancel, mark unpaid, or leave past due. | `finalStatus` |
 
 If your account is set to leave the subscription past due, pass
