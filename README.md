@@ -226,8 +226,6 @@ between the clock being ready and your webhook handler updating the database.
 ## CLI
 
 ```sh
-export STRIPE_TEST_SECRET_KEY=sk_test_...
-
 npx stripe-clock-scenarios list
 npx stripe-clock-scenarios run trial-converts --price price_123
 npx stripe-clock-scenarios run renewal-fails --pause
@@ -255,14 +253,30 @@ Ctrl+C (SIGINT) or SIGTERM stops the run at its next wait, deletes the clock,
 archives a throwaway price, and exits with code 130. A second Ctrl+C exits at
 once; run `stripe-clock-scenarios sweep` afterwards to remove what was left.
 
-The CLI reads the key only from `STRIPE_TEST_SECRET_KEY`. There is no flag for
-it, so it does not end up in your shell history.
+The CLI reads the key only from the `STRIPE_TEST_SECRET_KEY` environment
+variable; there is no flag for it. Typing `export STRIPE_TEST_SECRET_KEY=sk_test_...`
+at a prompt still puts the key in your shell history, so set it one of these
+ways instead:
+
+```sh
+# Prompt for it without echoing it or saving it to history
+read -s STRIPE_TEST_SECRET_KEY && export STRIPE_TEST_SECRET_KEY
+
+# Or keep it in a .env file that git ignores, and let Node (20.6+) load it
+echo '.env' >> .gitignore   # once
+node --env-file=.env node_modules/.bin/stripe-clock-scenarios run trial-converts
+```
 
 ## Primitives
 
-For flows the scenarios do not cover, use the building blocks directly. Every
-primitive returns the ids it touched, and accepts either an id string, a
-primitive's result, or a Stripe object.
+For flows the scenarios do not cover, use the building blocks directly. The
+primitives that create or move something (`createClock`,
+`createCustomerOnClock`, `setPaymentMethod`, `subscribe`, `advance`,
+`ensurePrice`, `cleanup`, `findDispute`) return the ids they touched next to
+the Stripe object. The `waitFor*` helpers return the Stripe object itself
+(`waitForClockReady` the test clock, `waitForSubscriptionStatus` the
+subscription). Every primitive accepts either an id string, a primitive's
+result, or a Stripe object.
 
 ```js
 const { createKit, DAY } = require('stripe-clock-scenarios');
@@ -285,7 +299,8 @@ try {
   await kit.advance(clock, clock.frozenTime + 15 * DAY);
   // { clockId, frozenTime, status: 'ready', jumps, clock }
 
-  await kit.waitForSubscriptionStatus(sub, 'active');
+  const subscription = await kit.waitForSubscriptionStatus(sub, 'active');
+  // the Stripe subscription object: subscription.id, subscription.status, ...
 } finally {
   await kit.cleanup(clock); // { clockId, deleted: true }
   await kit.archivePrice(price); // only archives prices the kit created
@@ -298,12 +313,14 @@ try {
 | `createCustomerOnClock(clock, { paymentMethod, email, name, metadata })` | `paymentMethod` is a Stripe test token, default `pm_card_visa`. Pass `null` for no card. |
 | `setPaymentMethod(customer, token)` | Attaches a test token and makes it the invoice default. |
 | `subscribe(customer, price, { trialDays, trialEnd, params })` | `params` is merged into the create call. |
-| `advance(clock, to, { timeoutMs, intervalMs, maxStepSeconds })` | Advances, then polls until the clock is `ready`. Throws `TimeoutError` on timeout and `ClockFailedError` on `internal_failure`. With `maxStepSeconds` a long jump is split into several advances. |
-| `waitForSubscriptionStatus(sub, status or [statuses], { timeoutMs })` | Polls Stripe until the subscription reaches one of the statuses. |
-| `findDispute(customer, { timeoutMs })` | Polls the customer's charges until one has a dispute. |
+| `advance(clock, to, { timeoutMs, intervalMs, maxStepSeconds, signal })` | Advances, then polls until the clock is `ready` at the new time. Throws `TimeoutError` on timeout and `ClockFailedError` on `internal_failure`. With `maxStepSeconds` a long jump is split into several advances, and `timeoutMs` (default 120000) applies to each of them, not to the whole jump. |
+| `waitForClockReady(clock, { timeoutMs, atLeast })` | Polls until the clock is `ready` (and at or past `atLeast`, unix seconds). Returns the Stripe test clock object. |
+| `waitForSubscriptionStatus(sub, status or [statuses], { timeoutMs, expand })` | Polls Stripe until the subscription reaches one of the statuses. Returns the Stripe subscription object, not ids. |
+| `findDispute(customer, { timeoutMs })` | Polls the customer's charges until one has a dispute. Returns `{ customerId, chargeId, disputeId, dispute }`. |
 | `ensurePrice({ price } or { unitAmount, currency, interval, productName })` | Uses your price, or creates a throwaway one. |
 | `cleanup(clock, { timeoutMs })` | Deletes the clock, which deletes its customers and cancels their subscriptions. A clock that is still advancing gets up to `timeoutMs` (default 30 seconds) to become ready first, and a failed delete is retried twice. A clock that is already gone counts as done. |
-| `pollUntil(fn, { timeoutMs, intervalMs })` | Generic poller, also exported on its own. |
+| `sweep({ olderThanSeconds, dryRun })` | Removes what earlier runs left behind. See Cleanup. |
+| `pollUntil(fn, { timeoutMs, intervalMs, signal })` | Generic poller, also exported on its own. Returns what `fn` returned. `timeoutMs` defaults to 30000 and `intervalMs` to 1000; anything that is not a finite number above 0 is refused. |
 
 Useful Stripe test tokens: `pm_card_visa` (works), `pm_card_chargeCustomerFail`
 (attaches, then every charge fails), `pm_card_createDispute` (charge succeeds,
@@ -396,8 +413,9 @@ at the time of writing:
   ended weeks ago or has not started. Prefer reading status fields over
   comparing dates, or have a way to inject time into your app.
 - **Advances take time.** Usually a few seconds, sometimes longer for a busy
-  clock. The default timeout is 2 minutes per advance; give your test runner
-  a timeout of several minutes per scenario.
+  clock. The default timeout is 2 minutes per advance call (a jump split into
+  several advances gets 2 minutes for each); give your test runner a timeout
+  of several minutes per scenario.
 
 What this package could not confirm from Stripe's docs, so treat with care:
 
