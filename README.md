@@ -392,7 +392,7 @@ try {
 | `waitForSubscriptionStatus(sub, status or [statuses], { timeoutMs, expand })` | Polls Stripe until the subscription reaches one of the statuses. Returns the Stripe subscription object, not ids. |
 | `findDispute(customer, { timeoutMs })` | Polls the customer's charges until one has a dispute. Returns `{ customerId, chargeId, disputeId, dispute }`. |
 | `ensurePrice({ price } or { unitAmount, currency, interval, productName, idempotencyKey })` | Uses your price, or creates a throwaway one. |
-| `cleanup(clock, { timeoutMs })` | Deletes the clock, which deletes its customers and cancels their subscriptions. A clock that is still advancing gets up to `timeoutMs` (default 30 seconds) to become ready first, and a failed delete is retried twice. A clock that is already gone counts as done. |
+| `cleanup(clock, { timeoutMs })` | Deletes the clock, which deletes its customers and cancels their subscriptions. A clock that is still advancing gets up to `timeoutMs` to become ready first (default: `cleanupWaitMs`, 30 seconds, or `advanceTimeoutMs`, whichever is longer, so a jump that is still within its time is not given up on), and a failed delete is retried twice. A clock that is already gone counts as done. |
 | `sweep({ olderThanSeconds, dryRun })` | Removes what earlier runs left behind. See Cleanup. |
 | `pollUntil(fn, { timeoutMs, intervalMs, signal })` | Generic poller, also exported on its own. Returns what `fn` returned. `timeoutMs` defaults to 30000 and `intervalMs` to 1000; anything that is not a finite number above 0 is refused. |
 
