@@ -56,7 +56,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run build
       - run: npm run test:integration
       - name: Sweep anything a failed or cancelled run left behind
         if: always() && steps.key.outcome == 'success'
-        run: node bin/stripe-clock-scenarios.js sweep --older-than 30
+        run: node dist/bin/stripe-clock-scenarios.js sweep --older-than 30
