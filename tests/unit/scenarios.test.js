@@ -321,3 +321,30 @@ for (const [name, stepName] of JUMPS_THAT_MATTER) {
     assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
   });
 }
+
+test('dispute: when no dispute shows up in time, the clock moves a day and the search runs again', async () => {
+  const { seen, stripe } = await run('dispute', {}, { disputeAfterSeconds: 3600 });
+  assert.deepEqual(names(seen), ['setup', 'dispute-opened']);
+  const advances = stripe.calls.filter((c) => c.name === 'testClocks.advance').map((c) => c.args.frozen_time);
+  assert.deepEqual(advances, [T0 + DAY]);
+  assert.equal(seen[1].step.frozenTime, T0 + DAY);
+  assert.equal(seen[1].data.dispute.reason, 'fraudulent');
+  // the first search ran for the whole disputeTimeoutMs before giving up
+  const listsBeforeAdvance = stripe.calls.findIndex((c) => c.name === 'testClocks.advance');
+  assert.ok(stripe.calls.slice(0, listsBeforeAdvance).filter((c) => c.name === 'charges.list').length > 1);
+});
+
+test('dispute: with no dispute even after the extra day, the step fails and cleans up', async () => {
+  const { kit, stripe } = makeKit({ disputeAfterSeconds: 2 * DAY });
+  await assert.rejects(runScenario('dispute', { kit, startTime: T0 }), (err) => {
+    assert.equal(err.step.name, 'dispute-opened');
+    assert.match(err.message, /a dispute on a charge/);
+    return true;
+  });
+  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+});
+
+test('dispute: by default the dispute is found without moving the clock', async () => {
+  const { stripe } = await run('dispute');
+  assert.equal(stripe.calls.filter((c) => c.name === 'testClocks.advance').length, 0);
+});

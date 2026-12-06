@@ -405,11 +405,12 @@ What this package could not confirm from Stripe's docs, so treat with care:
   `next_payment_attempt` rather than assuming a schedule, but it gives up
   after `dunningDays` (21) and `retrying` expects at least one retry within
   `retryDays` (5). Check your settings.
-- **Dispute timing.** Stripe's docs say `pm_card_createDispute` produces a
-  successful charge that is then disputed, without saying whether the
-  dispute follows wall time or clock time. The `dispute-opened` step polls
-  for up to a minute and, if nothing has appeared, advances the clock by one
-  day and polls again.
+- **Dispute timing.** Stripe documents a separate test card for a dispute
+  that arrives asynchronously, which implies that `pm_card_createDispute`
+  opens its dispute synchronously with the charge. The `dispute-opened` step
+  therefore expects to find it right away. It still polls for up to a minute
+  and, if nothing has appeared, advances the clock by one day and polls
+  again, in case a dispute on a clock object follows clock time.
 - **API versions.** Recent Stripe API versions moved `current_period_end` from
   the subscription onto its items. The kit reads either.
 
