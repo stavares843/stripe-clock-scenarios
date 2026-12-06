@@ -137,7 +137,8 @@ function createFakeStripe(config = {}) {
       endStatus = 'canceled';
     }
     const boundaries = [];
-    if (sub.trial_end) boundaries.push(sub.trial_end);
+    // skipTrialEndInvoice: Stripe has not made the trial-end invoice yet.
+    if (sub.trial_end && !config.skipTrialEndInvoice) boundaries.push(sub.trial_end);
     let next = sub.trial_end ? sub.trial_end + period : sub.start + period;
     while (next <= t) {
       boundaries.push(next);
@@ -228,7 +229,9 @@ function createFakeStripe(config = {}) {
       cancel_at_period_end: Boolean(sub.cancel_at_period_end),
       metadata: sub.metadata || {},
       items: { data: [{ price: { id: sub.price }, current_period_end: periodEndAt(sub, t) }] },
-      latest_invoice: expand.includes('latest_invoice') ? latest : latest.id,
+      // latestInvoiceView: hand back a different expanded latest_invoice
+      // without changing the subscription's status.
+      latest_invoice: expand.includes('latest_invoice') ? (config.latestInvoiceView ? config.latestInvoiceView(latest, t) : latest) : latest.id,
     };
   }
 

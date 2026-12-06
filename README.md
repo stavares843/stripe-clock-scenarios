@@ -71,7 +71,7 @@ Options: `trialDays` (default 7).
 | --- | --- | --- | --- |
 | `setup` | `T0` | Customer with `pm_card_visa`, subscription with a trial. | `trialing` |
 | `trial-will-end` | trial end minus 2 days | `customer.subscription.trial_will_end` is sent (3 days before the end by default). Skipped for trials of 3 days or less, where Stripe sends it at creation. | `trialing` |
-| `trial-ended` | trial end plus 2 hours | The first paid invoice is created, finalized and charged. | `active`, and `latest_invoice.status` is `paid` |
+| `trial-ended` | trial end plus 2 hours | The first paid invoice is created, finalized and charged. | `active`, and `latest_invoice` is a `subscription_cycle` invoice with `status` `paid` and `amount_paid` above 0 (not the $0 invoice from the start of the trial) |
 | `renewed` | next period end plus 2 hours | The renewal invoice is created and paid. | `active`, and `latest_invoice` is a new invoice (not the one from `trial-ended`) with `billing_reason` `subscription_cycle` and `status` `paid` |
 
 The 2 hour margin is there because Stripe keeps a subscription's new invoice

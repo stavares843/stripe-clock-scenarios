@@ -296,6 +296,56 @@ test('trial-converts: renewed sees a new, paid subscription_cycle invoice', asyn
   assert.equal(byName.renewed.status, 'paid');
 });
 
+/** Runs trial-converts against a fake with `config` and expects step `stepName` to fail its check with `pattern`. */
+async function expectCheckFailure(config, stepName, pattern) {
+  const { kit, stripe } = makeKit(config);
+  await assert.rejects(runScenario('trial-converts', { kit, startTime: T0, statusTimeoutMs: 3000 }), (err) => {
+    assert.equal(err.step.name, stepName);
+    assert.match(err.message, pattern);
+    return true;
+  });
+  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+}
+
+const TRIAL_END = T0 + 7 * DAY;
+/** latestInvoiceView hook: changes the expanded latest_invoice only once the clock is past `after`. */
+const latestAfter = (after, patch) => (view, t) => (t > after ? { ...view, ...patch } : view);
+
+test('trial-converts: trial-ended refuses the $0 invoice from the start of the trial', async () => {
+  // Stripe has not made the trial-end invoice yet, so latest_invoice is still
+  // the paid $0 subscription_create one.
+  await expectCheckFailure({ skipTrialEndInvoice: true }, 'trial-ended', /billing_reason subscription_create, expected the subscription_cycle invoice/);
+});
+
+test('trial-converts: trial-ended refuses a trial-end invoice with nothing paid', async () => {
+  await expectCheckFailure({ latestInvoiceView: latestAfter(TRIAL_END, { amount_paid: 0 }) }, 'trial-ended', /amount_paid 0, expected a charge above 0/);
+});
+
+test('trial-converts: trial-ended refuses a paid invoice that is not the subscription_cycle one', async () => {
+  await expectCheckFailure(
+    { latestInvoiceView: latestAfter(TRIAL_END, { billing_reason: 'subscription_update' }) },
+    'trial-ended',
+    /billing_reason subscription_update, expected the subscription_cycle invoice/
+  );
+});
+
+test('trial-converts: renewed refuses a new invoice that is not a subscription_cycle renewal', async () => {
+  await expectCheckFailure(
+    { latestInvoiceView: latestAfter(TRIAL_END + 30 * DAY, { billing_reason: 'manual' }) },
+    'renewed',
+    /billing_reason manual, expected subscription_cycle/
+  );
+});
+
+test('trial-converts: renewed refuses a renewal invoice that is not paid', async () => {
+  // The subscription itself stays active; only the invoice is wrong.
+  await expectCheckFailure(
+    { latestInvoiceView: latestAfter(TRIAL_END + 30 * DAY, { status: 'open' }) },
+    'renewed',
+    /the renewal invoice in_\S+ is open, expected paid/
+  );
+});
+
 test('renewal-fails: retrying sees more than one attempt on the renewal invoice', async () => {
   const { seen } = await run('renewal-fails');
   const retrying = seen.find((s) => s.step.name === 'retrying').subscription.latest_invoice;
