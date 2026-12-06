@@ -2,6 +2,7 @@ import test = require('node:test');
 import assert = require('node:assert/strict');
 import fs = require('node:fs');
 import path = require('node:path');
+import { spawnSync } from 'node:child_process';
 
 const root = path.join(__dirname, '..', '..');
 const pkg = require('../../package.json');
@@ -32,4 +33,14 @@ test('the peer range has an upper bound and includes the dev version of stripe',
   const stripePkg = JSON.parse(fs.readFileSync(path.join(root, 'node_modules', 'stripe', 'package.json'), 'utf8'));
   const devMajor = Number(stripePkg.version.split('.')[0]);
   assert.ok(devMajor < upper, `stripe ${devMajor} is outside the peer range`);
+});
+
+test('the bin target exists, starts with a shebang, and runs list', () => {
+  const bin = path.join(root, pkg.bin['stripe-clock-scenarios']);
+  assert.ok(fs.existsSync(bin), `${bin} is missing`);
+  assert.ok(fs.readFileSync(bin, 'utf8').startsWith('#!'));
+  // No environment, so no key can reach it; list never calls Stripe anyway.
+  const run = spawnSync(process.execPath, [bin, 'list'], { env: {}, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /trial-converts/);
 });

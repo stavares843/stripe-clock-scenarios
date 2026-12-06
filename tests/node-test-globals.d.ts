@@ -126,4 +126,9 @@ declare module 'node:child_process' {
     stderr: EventEmitter;
   }
   export function spawn(command: string, args: string[], options?: { env?: Record<string, string | undefined>; cwd?: string }): ChildProcess;
+  export function spawnSync(
+    command: string,
+    args: string[],
+    options?: { env?: Record<string, string | undefined>; cwd?: string; encoding: 'utf8' }
+  ): { status: number | null; stdout: string; stderr: string };
 }
