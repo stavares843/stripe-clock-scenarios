@@ -33,6 +33,7 @@ function createFakeStripe(config = {}) {
     products: new Map(),
     disputes: new Map(),
     pms: new Map(),
+    idempotent: new Map(),
     seq: 0,
   };
   const readyAfter = config.readyAfter == null ? 2 : config.readyAfter;
@@ -50,8 +51,8 @@ function createFakeStripe(config = {}) {
     return { object: 'list', data, has_more: start + limit < items.length };
   }
 
-  function record(name, args) {
-    calls.push({ name, args });
+  function record(name, args, options) {
+    calls.push(options === undefined ? { name, args } : { name, args, options });
     const failure = config.fail && config.fail[name];
     if (failure) {
       if (typeof failure === 'function') {
@@ -61,6 +62,30 @@ function createFakeStripe(config = {}) {
         throw failure;
       }
     }
+  }
+
+  /**
+   * Like Stripe: a create with an idempotency key it has already seen returns
+   * the first response instead of creating again. Different parameters under
+   * the same key are refused.
+   */
+  async function idempotent(name, params, options, create) {
+    const key = options && options.idempotencyKey;
+    if (!key) return create();
+    const seen = state.idempotent.get(key);
+    const body = JSON.stringify([name, params]);
+    if (seen) {
+      if (seen.body !== body) {
+        throw stripeError('Keys for idempotent requests can only be used with the same parameters they were first used with.', {
+          statusCode: 400,
+          type: 'StripeIdempotencyError',
+        });
+      }
+      return structuredClone(seen.response);
+    }
+    const response = await create();
+    state.idempotent.set(key, { body, response: structuredClone(response) });
+    return response;
   }
 
   function publicClock(clock) {
@@ -236,21 +261,23 @@ function createFakeStripe(config = {}) {
           }
           return paginate([...state.clocks.values()].filter((c) => !c.deleted).map(publicClock), params);
         },
-        async create(params) {
-          record('testClocks.create', params);
-          const clock = {
-            id: nextId('clock'),
-            object: 'test_helpers.test_clock',
-            livemode: Boolean(config.liveClock),
-            frozen_time: params.frozen_time,
-            status: 'ready',
-            name: params.name,
-            created: wallNow(),
-            pending: 0,
-            staleReads: 0,
-          };
-          state.clocks.set(clock.id, clock);
-          return publicClock(clock);
+        async create(params, options) {
+          record('testClocks.create', params, options);
+          return idempotent('testClocks.create', params, options, () => {
+            const clock = {
+              id: nextId('clock'),
+              object: 'test_helpers.test_clock',
+              livemode: Boolean(config.liveClock),
+              frozen_time: params.frozen_time,
+              status: 'ready',
+              name: params.name,
+              created: wallNow(),
+              pending: 0,
+              staleReads: 0,
+            };
+            state.clocks.set(clock.id, clock);
+            return publicClock(clock);
+          });
         },
         async retrieve(id) {
           record('testClocks.retrieve', id);
@@ -307,20 +334,23 @@ function createFakeStripe(config = {}) {
       },
     },
     customers: {
-      async create(params) {
-        record('customers.create', params);
-        const c = {
-          id: nextId('cus'),
-          object: 'customer',
-          livemode: false,
-          test_clock: params.test_clock,
-          email: params.email,
-          metadata: params.metadata || {},
-          invoice_settings: {},
-          tokens: [],
-        };
-        state.customers.set(c.id, c);
-        return { ...c };
+      async create(params, options) {
+        record('customers.create', params, options);
+        return idempotent('customers.create', params, options, () => {
+          const c = {
+            id: nextId('cus'),
+            object: 'customer',
+            livemode: false,
+            test_clock: params.test_clock,
+            email: params.email,
+            metadata: params.metadata || {},
+            invoice_settings: {},
+            tokens: [],
+          };
+          state.customers.set(c.id, c);
+          const { tokens, ...visible } = c;
+          return { ...visible };
+        });
       },
       async update(id, params) {
         record('customers.update', { id, ...params });
@@ -339,11 +369,13 @@ function createFakeStripe(config = {}) {
       },
     },
     paymentMethods: {
-      async attach(token, params) {
-        record('paymentMethods.attach', { token, ...params });
-        const id = nextId('pm');
-        state.pms.set(id, token);
-        return { id, object: 'payment_method', livemode: false, customer: params.customer };
+      async attach(token, params, options) {
+        record('paymentMethods.attach', { token, ...params }, options);
+        return idempotent('paymentMethods.attach', { token, ...params }, options, () => {
+          const id = nextId('pm');
+          state.pms.set(id, token);
+          return { id, object: 'payment_method', livemode: false, customer: params.customer };
+        });
       },
       async update(id, params) {
         record('paymentMethods.update', { id, ...params });
@@ -351,32 +383,34 @@ function createFakeStripe(config = {}) {
       },
     },
     subscriptions: {
-      async create(params) {
-        record('subscriptions.create', params);
-        const customer = state.customers.get(params.customer);
-        const start = state.clocks.get(customer.test_clock).frozen_time;
-        const trialEnd = params.trial_period_days ? start + params.trial_period_days * DAY : params.trial_end || null;
-        const id = nextId('sub');
-        const token = tokenAt(customer, start);
-        // trialInvoiceAmount: a misbehaving setup that charges up front despite the trial.
-        const amount = trialEnd ? config.trialInvoiceAmount || 0 : AMOUNT;
-        const sub = {
-          id,
-          customer: params.customer,
-          price: params.items[0].price,
-          start,
-          trial_end: trialEnd,
-          metadata: params.metadata,
-          firstInvoice: {
-            id: `in_${id}_0`,
-            created: start,
-            billing_reason: 'subscription_create',
-            amount_due: amount,
-            attempts: amount ? [{ at: start, token, ok: token !== FAILING }] : [],
-          },
-        };
-        state.subs.set(sub.id, sub);
-        return view(sub, params);
+      async create(params, options) {
+        record('subscriptions.create', params, options);
+        return idempotent('subscriptions.create', params, options, () => {
+          const customer = state.customers.get(params.customer);
+          const start = state.clocks.get(customer.test_clock).frozen_time;
+          const trialEnd = params.trial_period_days ? start + params.trial_period_days * DAY : params.trial_end || null;
+          const id = nextId('sub');
+          const token = tokenAt(customer, start);
+          // trialInvoiceAmount: a misbehaving setup that charges up front despite the trial.
+          const amount = trialEnd ? config.trialInvoiceAmount || 0 : AMOUNT;
+          const sub = {
+            id,
+            customer: params.customer,
+            price: params.items[0].price,
+            start,
+            trial_end: trialEnd,
+            metadata: params.metadata,
+            firstInvoice: {
+              id: `in_${id}_0`,
+              created: start,
+              billing_reason: 'subscription_create',
+              amount_due: amount,
+              attempts: amount ? [{ at: start, token, ok: token !== FAILING }] : [],
+            },
+          };
+          state.subs.set(sub.id, sub);
+          return view(sub, params);
+        });
       },
       async retrieve(id, params) {
         record('subscriptions.retrieve', { id, ...(params || {}) });
@@ -397,30 +431,32 @@ function createFakeStripe(config = {}) {
       },
     },
     prices: {
-      async create(params) {
-        record('prices.create', params);
-        const product = {
-          id: nextId('prod'),
-          object: 'product',
-          livemode: false,
-          active: true,
-          created: wallNow(),
-          name: params.product_data && params.product_data.name,
-          metadata: (params.product_data && params.product_data.metadata) || {},
-        };
-        state.products.set(product.id, product);
-        const price = {
-          id: nextId('price'),
-          object: 'price',
-          livemode: false,
-          product: product.id,
-          recurring: params.recurring,
-          active: true,
-          created: wallNow(),
-          metadata: params.metadata || {},
-        };
-        state.prices.set(price.id, price);
-        return { ...price };
+      async create(params, options) {
+        record('prices.create', params, options);
+        return idempotent('prices.create', params, options, () => {
+          const product = {
+            id: nextId('prod'),
+            object: 'product',
+            livemode: false,
+            active: true,
+            created: wallNow(),
+            name: params.product_data && params.product_data.name,
+            metadata: (params.product_data && params.product_data.metadata) || {},
+          };
+          state.products.set(product.id, product);
+          const price = {
+            id: nextId('price'),
+            object: 'price',
+            livemode: false,
+            product: product.id,
+            recurring: params.recurring,
+            active: true,
+            created: wallNow(),
+            metadata: params.metadata || {},
+          };
+          state.prices.set(price.id, price);
+          return { ...price };
+        });
       },
       async retrieve(id) {
         record('prices.retrieve', id);

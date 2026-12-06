@@ -163,6 +163,19 @@ To stop a run from outside, pass an `AbortSignal` as `signal`. Once it fires,
 the run stops at its next wait (a clock advance, a status poll, or your
 `onStep`), and the clock is still deleted before the error is thrown.
 
+## Idempotency keys
+
+Every create call a scenario makes (the clock, the throwaway price, the
+customer, each payment method attach, the subscription) sends an idempotency
+key of the form `stripe-clock-scenarios:<runId>:<step>:<object>`. If a
+request is retried, by stripe-node's own network retries or by you, Stripe
+returns the object it already made instead of creating a second one. `runId`
+defaults to a random UUID per run and is returned as `result.runId`; pass
+your own `runId` (letters, digits, `-` and `_`) to make the keys reproducible.
+Stripe keeps keys for at least 24 hours, so reuse a `runId` only to retry the
+same run. The primitives take an optional `idempotencyKey` too and send none
+without it.
+
 ## Webhooks
 
 Objects on a test clock are normal test mode objects. When the clock moves,
@@ -328,15 +341,15 @@ try {
 
 | Primitive | Notes |
 | --- | --- |
-| `createClock(frozenTime?, { name })` | `frozenTime` is a `Date` or unix seconds. Default now. |
-| `createCustomerOnClock(clock, { paymentMethod, email, name, metadata })` | `paymentMethod` is a Stripe test token, default `pm_card_visa`. Pass `null` for no card. |
-| `setPaymentMethod(customer, token)` | Attaches a test token and makes it the invoice default. |
-| `subscribe(customer, price, { trialDays, trialEnd, params })` | `params` is merged into the create call. |
+| `createClock(frozenTime?, { name, idempotencyKey })` | `frozenTime` is a `Date` or unix seconds. Default now. |
+| `createCustomerOnClock(clock, { paymentMethod, email, name, metadata, idempotencyKey })` | `paymentMethod` is a Stripe test token, default `pm_card_visa`. Pass `null` for no card. The card attach uses `idempotencyKey` plus `:payment-method`. |
+| `setPaymentMethod(customer, token, { idempotencyKey })` | Attaches a test token and makes it the invoice default. |
+| `subscribe(customer, price, { trialDays, trialEnd, params, idempotencyKey })` | `params` is merged into the create call. |
 | `advance(clock, to, { timeoutMs, intervalMs, maxStepSeconds, signal })` | Advances, then polls until the clock is `ready` at the new time. Throws `TimeoutError` on timeout and `ClockFailedError` on `internal_failure`. With `maxStepSeconds` a long jump is split into several advances, and `timeoutMs` (default 120000) applies to each of them, not to the whole jump. |
 | `waitForClockReady(clock, { timeoutMs, atLeast })` | Polls until the clock is `ready` (and at or past `atLeast`, unix seconds). Returns the Stripe test clock object. |
 | `waitForSubscriptionStatus(sub, status or [statuses], { timeoutMs, expand })` | Polls Stripe until the subscription reaches one of the statuses. Returns the Stripe subscription object, not ids. |
 | `findDispute(customer, { timeoutMs })` | Polls the customer's charges until one has a dispute. Returns `{ customerId, chargeId, disputeId, dispute }`. |
-| `ensurePrice({ price } or { unitAmount, currency, interval, productName })` | Uses your price, or creates a throwaway one. |
+| `ensurePrice({ price } or { unitAmount, currency, interval, productName, idempotencyKey })` | Uses your price, or creates a throwaway one. |
 | `cleanup(clock, { timeoutMs })` | Deletes the clock, which deletes its customers and cancels their subscriptions. A clock that is still advancing gets up to `timeoutMs` (default 30 seconds) to become ready first, and a failed delete is retried twice. A clock that is already gone counts as done. |
 | `sweep({ olderThanSeconds, dryRun })` | Removes what earlier runs left behind. See Cleanup. |
 | `pollUntil(fn, { timeoutMs, intervalMs, signal })` | Generic poller, also exported on its own. Returns what `fn` returned. `timeoutMs` defaults to 30000 and `intervalMs` to 1000; anything that is not a finite number above 0 is refused. |

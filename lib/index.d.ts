@@ -174,16 +174,23 @@ export interface Kit {
   readonly settings: KitSettings;
   /** Lists test clocks once, which only works in test mode. Runs before the first write. */
   verifyTestMode(): Promise<true>;
-  createClock(frozenTime?: TimeInput, options?: { name?: string }): Promise<ClockResult>;
+  createClock(frozenTime?: TimeInput, options?: { name?: string; idempotencyKey?: string }): Promise<ClockResult>;
   createCustomerOnClock(
     clock: ClockRef,
-    options?: { paymentMethod?: string | null; email?: string; name?: string; metadata?: Record<string, string> }
+    options?: {
+      paymentMethod?: string | null;
+      email?: string;
+      name?: string;
+      metadata?: Record<string, string>;
+      /** Also used, with ":payment-method" appended, for attaching the card. */
+      idempotencyKey?: string;
+    }
   ): Promise<CustomerResult>;
-  setPaymentMethod(customer: CustomerRef, paymentMethod: string): Promise<PaymentMethodResult>;
+  setPaymentMethod(customer: CustomerRef, paymentMethod: string, options?: { idempotencyKey?: string }): Promise<PaymentMethodResult>;
   subscribe(
     customer: CustomerRef,
     price: PriceRef,
-    options?: { trialDays?: number; trialEnd?: TimeInput; params?: Record<string, unknown> }
+    options?: { trialDays?: number; trialEnd?: TimeInput; params?: Record<string, unknown>; idempotencyKey?: string }
   ): Promise<SubscribeResult>;
   /** Resolves with the Stripe test clock object once it is ready. */
   waitForClockReady(clock: ClockRef, options?: WaitOptions & { atLeast?: number }): Promise<TestClock>;
@@ -200,6 +207,7 @@ export interface Kit {
     unitAmount?: number;
     interval?: 'day' | 'week' | 'month' | 'year';
     productName?: string;
+    idempotencyKey?: string;
   }): Promise<PriceInfo>;
   archivePrice(priceInfo: PriceInfo | null | undefined): Promise<{ archived: boolean; priceId?: string; productId?: string }>;
   cleanup(clock: ClockRef, options?: { timeoutMs?: number; intervalMs?: number }): Promise<CleanupResult>;
@@ -249,6 +257,8 @@ export interface ScenarioOptions extends Partial<KitOptions> {
   /** Your own recurring price. Without it a throwaway one is created and archived. */
   price?: PriceRef;
   startTime?: TimeInput;
+  /** Base of the idempotency keys for this run (letters, digits, - and _). Default: a random UUID. */
+  runId?: string;
   keep?: boolean;
   maxStepSeconds?: number;
   signal?: AbortSignal;
@@ -260,7 +270,9 @@ export interface ScenarioOptions extends Partial<KitOptions> {
   // Scenario options
   trialDays?: number;
   immediate?: boolean;
+  /** renewal-fails: fixed jump, in days after the renewal, used only when the invoice has no next_payment_attempt. */
   retryDays?: number;
+  /** renewal-fails: the latest a retry may be scheduled, in days after the renewal. */
   dunningDays?: number;
   /** renewal-fails: one or more of canceled, unpaid, paused, past_due. */
   finalStatus?: RenewalEndStatus | RenewalEndStatus[];
@@ -270,6 +282,8 @@ export interface ScenarioOptions extends Partial<KitOptions> {
 
 export interface ScenarioResult {
   scenario: string;
+  /** The run id the idempotency keys were built from. */
+  runId: string;
   ids: ScenarioIds;
   timeline: Array<{ name: string; at: string; frozenTime: number; status: string | null }>;
   kept: boolean;
