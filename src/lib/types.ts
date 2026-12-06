@@ -1,3 +1,7 @@
+import type { Evidence, RenewalEndStatus } from './constants';
+
+export type { Evidence, RenewalEndStatus };
+
 // Stripe objects are typed loosely on purpose: the peer range spans stripe-node majors whose
 // generated types differ. Cast to your stripe-node types if you want them.
 
@@ -234,7 +238,6 @@ export interface Kit {
   pollUntil<T>(check: () => T | Promise<T>, options?: PollOptions): Promise<NonNullable<T>>;
 }
 
-export type RenewalEndStatus = 'canceled' | 'unpaid' | 'paused' | 'past_due';
 
 export type ScenarioName = 'trial-converts' | 'trial-canceled' | 'renewal-fails' | 'dispute';
 
@@ -299,7 +302,7 @@ export interface ScenarioOptions extends Partial<KitOptions> {
   finalStatus?: RenewalEndStatus | RenewalEndStatus[];
   /** renewal-fails: statuses renewal-failed and retrying accept. Default ['past_due']. */
   retryingStatus?: string | string[];
-  evidence?: 'winning_evidence' | 'losing_evidence' | null;
+  evidence?: Evidence | null;
   disputeTimeoutMs?: number;
 }
 
@@ -381,6 +384,8 @@ export interface ScenarioContext {
   runId: string;
   stepKey: string;
   idempotencyKey(what: string): string;
+  /** The run's advance and status timeouts, with the kit's settings filled in. */
+  timeouts: { advanceMs: number; statusMs: number };
   notice(message: string): void;
   kit: Kit;
   stripe: StripeApi;

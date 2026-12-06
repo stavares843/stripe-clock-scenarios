@@ -1,5 +1,5 @@
 import { HOUR, DAY } from '../time';
-import { jump, setupSubscription, succeededCharges } from './helpers';
+import { jump, jumpPast, setupStep, succeededCharges, trialEnd } from './helpers';
 import type { ScenarioContext, StepDefinition } from '../types';
 
 async function nothingCharged(ctx: ScenarioContext): Promise<string | null> {
@@ -14,14 +14,7 @@ const scenario = {
   defaults: { trialDays: 7, immediate: false },
   steps(options: Record<string, any>): StepDefinition[] {
     const steps: StepDefinition[] = [
-      {
-        name: 'setup',
-        description: `Customer with pm_card_visa subscribes with a ${options.trialDays} day trial.`,
-        expect: ['trialing'],
-        async run(ctx) {
-          await setupSubscription(ctx, { paymentMethod: 'pm_card_visa', trialDays: options.trialDays });
-        },
-      },
+      setupStep({ paymentMethod: 'pm_card_visa', trialDays: options.trialDays, expect: ['trialing'] }),
       {
         name: 'cancel-requested',
         description: options.immediate
@@ -29,9 +22,8 @@ const scenario = {
           : 'Halfway through the trial the customer cancels (cancel_at_period_end: true).',
         expect: options.immediate ? ['canceled'] : ['trialing'],
         async run(ctx) {
-          const sub = ctx.subscription!.subscription;
           const halfway = Math.max(HOUR, Math.floor((options.trialDays * DAY) / 2));
-          await jump(ctx, Math.min(sub.trial_end! - HOUR, ctx.clock!.frozenTime + halfway));
+          await jump(ctx, Math.min(trialEnd(ctx) - HOUR, ctx.clock!.frozenTime + halfway));
           const id = ctx.subscription!.subscriptionId;
           const updated = options.immediate
             ? await ctx.stripe.subscriptions.cancel(id)
@@ -47,7 +39,7 @@ const scenario = {
         description: 'Two hours after the trial ends: the subscription is canceled and the customer has no successful charges.',
         expect: ['canceled'],
         async run(ctx) {
-          await jump(ctx, ctx.subscription!.subscription.trial_end! + 2 * HOUR);
+          await jumpPast(ctx, trialEnd(ctx));
         },
         verify: nothingCharged,
       });

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createKit, definedOnly, isKit, raceAbort, throwIfAborted, TimeoutError } from './kit';
+import { createKit, definedOnly, isKit, onTimeout, raceAbort, throwIfAborted } from './kit';
 import { TestModeRequiredError } from './guard';
 import { scenarios } from './scenarios';
 import { iso, toUnix, maxStepForPrice } from './time';
@@ -31,30 +31,26 @@ function resolveScenario(scenario: ScenarioName | ScenarioDefinition): ScenarioD
 }
 
 /** Runs a step's own check on fresh reads until it returns null or the status timeout runs out. */
-async function verifyStep(kit: Kit, ctx: ScenarioContext, def: StepDefinition, step: Step, first: Subscription, options: ScenarioOptions): Promise<Subscription> {
+async function verifyStep(kit: Kit, ctx: ScenarioContext, def: StepDefinition, step: Step, first: Subscription): Promise<Subscription> {
   const id = ctx.subscription!.subscriptionId;
   let problem: string | null = null;
   let latest = first;
   let fresh = false;
-  try {
-    return await kit.pollUntil(
-      async () => {
-        if (fresh) latest = await ctx.stripe.subscriptions.retrieve(id, { expand: ['latest_invoice'] });
-        fresh = true;
-        problem = await def.verify!(ctx, latest);
-        return problem ? null : latest;
-      },
-      {
-        timeoutMs: options.statusTimeoutMs != null ? options.statusTimeoutMs : kit.settings.statusTimeoutMs,
-        intervalMs: kit.settings.pollIntervalMs,
-        signal: ctx.signal,
-        describe: () => problem as string,
-      }
-    );
-  } catch (err: any) {
-    if (!(err instanceof TimeoutError)) throw err;
-    throw new ScenarioStepError(`Step "${def.name}" check failed: ${problem}`, { step, cause: err });
-  }
+  const polled = kit.pollUntil(
+    async () => {
+      if (fresh) latest = await ctx.stripe.subscriptions.retrieve(id, { expand: ['latest_invoice'] });
+      fresh = true;
+      problem = await def.verify!(ctx, latest);
+      return problem ? null : latest;
+    },
+    {
+      timeoutMs: ctx.timeouts.statusMs,
+      intervalMs: kit.settings.pollIntervalMs,
+      signal: ctx.signal,
+      describe: () => problem as string,
+    }
+  );
+  return onTimeout(polled, (err) => new ScenarioStepError(`Step "${def.name}" check failed: ${problem}`, { step, cause: err }));
 }
 
 function resolveKit(options: Partial<KitOptions> & { kit?: Kit }): Kit {
@@ -89,6 +85,10 @@ export async function runScenario(scenarioOrName: ScenarioName | ScenarioDefinit
     stepKey: 'start',
     // The same run, step and object always give the same key, so a retry returns the first object.
     idempotencyKey: (what) => `stripe-clock-scenarios:${runId}:${ctx.stepKey}:${what}`,
+    timeouts: {
+      advanceMs: opts.advanceTimeoutMs ?? kit.settings.advanceTimeoutMs,
+      statusMs: opts.statusTimeoutMs ?? kit.settings.statusTimeoutMs,
+    },
     kit,
     stripe,
     options: opts,
@@ -148,25 +148,16 @@ export async function runScenario(scenarioOrName: ScenarioName | ScenarioDefinit
       if (ctx.subscription) {
         const id = ctx.subscription.subscriptionId;
         if (def.expect) {
-          try {
-            subscription = await kit.waitForSubscriptionStatus(id, def.expect, {
-              expand: ['latest_invoice'],
-              timeoutMs: options.statusTimeoutMs,
-              signal: ctx.signal,
-            });
-          } catch (err: any) {
-            if (!(err instanceof TimeoutError)) throw err;
-            throw new ScenarioStepError(
-              `Step "${def.name}" expected the subscription to be ${def.expect.join(' or ')}. ${err.message}`,
-              { step, cause: err }
-            );
-          }
+          const expect = def.expect;
+          subscription = await onTimeout(
+            kit.waitForSubscriptionStatus(id, expect, { expand: ['latest_invoice'], timeoutMs: ctx.timeouts.statusMs, signal: ctx.signal }),
+            (err) => new ScenarioStepError(`Step "${def.name}" expected the subscription to be ${expect.join(' or ')}. ${err.message}`, { step, cause: err })
+          );
         } else {
           subscription = await stripe.subscriptions.retrieve(id, { expand: ['latest_invoice'] });
         }
-        // Set on both paths above; the try around the wait hides that from the compiler.
-        if (def.verify) subscription = await verifyStep(kit, ctx, def, step, subscription!, options);
-        ctx.subscription = { ...ctx.subscription, subscription: subscription!, status: subscription!.status };
+        if (def.verify) subscription = await verifyStep(kit, ctx, def, step, subscription);
+        ctx.subscription = { ...ctx.subscription, subscription, status: subscription.status };
       }
 
       const customer = ctx.customer ? await stripe.customers.retrieve(ctx.customer.customerId) : null;
@@ -204,8 +195,7 @@ export async function runScenario(scenarioOrName: ScenarioName | ScenarioDefinit
       if (ctx.clock) {
         try {
           // This run's advanceTimeoutMs can be longer than the kit's, so the wait covers it.
-          const advanceTimeoutMs = opts.advanceTimeoutMs != null ? opts.advanceTimeoutMs : kit.settings.advanceTimeoutMs;
-          await kit.cleanup(ctx.clock, { timeoutMs: Math.max(kit.settings.cleanupWaitMs, advanceTimeoutMs) });
+          await kit.cleanup(ctx.clock, { timeoutMs: Math.max(kit.settings.cleanupWaitMs, ctx.timeouts.advanceMs) });
           result.cleanedUp = true;
           report({ type: 'cleanup', clockId: ctx.clock.clockId });
         } catch (err: any) {

@@ -6,6 +6,6 @@ export { MINUTE, HOUR, DAY, toUnix } from './time';
 export type {
   StripeObject, TestClock, Invoice, Charge, InvoicePayment, Price, Subscription, Dispute, StripeClient, StripeApi, ClockRef, CustomerRef, SubscriptionRef, PriceRef,
   TimeInput, PollOptions, KitOptions, KitSettings, ClockResult, AdvanceResult, CustomerResult, PaymentMethodResult,
-  SubscribeResult, PriceInfo, DisputeResult, CleanupResult, SweepOptions, SweepResult, WaitOptions, Kit, RenewalEndStatus,
+  SubscribeResult, PriceInfo, DisputeResult, CleanupResult, SweepOptions, SweepResult, WaitOptions, Kit, RenewalEndStatus, Evidence,
   ScenarioName, Step, ScenarioIds, OnStepArgs, ScenarioOptions, ScenarioResult, ScenarioDefinition, ScenarioContext, StepDefinition,
 } from './types';

@@ -1,9 +1,9 @@
 import { parseArgs } from 'node:util';
 import readline = require('node:readline');
 import { runScenario, sweep, listScenarios } from './runner';
-import { DEFAULT_SWEEP_AGE_SECONDS } from './kit';
+import { DEFAULT_SWEEP_AGE_SECONDS, definedOnly } from './kit';
 import { assertTestModeKey } from './guard';
-import renewalFails = require('./scenarios/renewal-fails');
+import { scenarios } from './scenarios';
 import type { Kit, ScenarioOptions, ScenarioResult, SweepResult } from './types';
 
 export const USAGE = `Usage:
@@ -86,8 +86,14 @@ export function waitForEnter(
   });
 }
 
-const EVIDENCE_VALUES = ['winning_evidence', 'losing_evidence'];
-const { END_STATUSES } = renewalFails;
+// The flag for each scenario option, so a scenario's own error names what the user typed.
+const FLAGS: Record<string, string> = {
+  trialDays: '--trial-days',
+  retryDays: '--retry-days',
+  dunningDays: '--dunning-days',
+  finalStatus: '--final-status',
+  evidence: '--evidence',
+};
 
 function parseWholeDays(raw: string, flag: string): number {
   if (!/^\d+$/.test(raw) || Number(raw) < 1) {
@@ -108,16 +114,9 @@ function parseRunOptions(values: Record<string, any>): ScenarioOptions {
   if (values['dunning-days'] !== undefined) {
     options.dunningDays = parseWholeDays(values['dunning-days'], '--dunning-days');
   }
-  if (options.retryDays !== undefined && options.dunningDays !== undefined && options.retryDays > options.dunningDays) {
-    throw new Error(`--retry-days (${options.retryDays}) cannot be more than --dunning-days (${options.dunningDays}).`);
-  }
   if (values['final-status'] !== undefined) {
-    const raw = values['final-status'];
-    const list: string[] = raw.split(',').map((s: string) => s.trim()).filter(Boolean);
-    const bad = list.filter((s) => !END_STATUSES.includes(s));
-    if (list.length === 0 || bad.length) {
-      throw new Error(`--final-status must be a comma separated list of ${END_STATUSES.join(', ')}. Got "${raw}".`);
-    }
+    const list: string[] = values['final-status'].split(',').map((s: string) => s.trim()).filter(Boolean);
+    // Checked against the allowed statuses by the scenarios, in checkWithScenarios.
     options.finalStatus = [...new Set(list)] as ScenarioOptions['finalStatus'];
   }
   if (values.timeout !== undefined) {
@@ -135,13 +134,19 @@ function parseRunOptions(values: Record<string, any>): ScenarioOptions {
     }
     options.startTime = date;
   }
-  if (values.evidence !== undefined) {
-    if (!EVIDENCE_VALUES.includes(values.evidence)) {
-      throw new Error(`--evidence must be one of ${EVIDENCE_VALUES.join(', ')}. Got "${values.evidence}".`);
-    }
-    options.evidence = values.evidence;
-  }
+  if (values.evidence !== undefined) options.evidence = values.evidence;
+  checkWithScenarios(options);
   return options;
+}
+
+/** Every scenario checks the options it reads, so a bad flag fails before any Stripe call. */
+function checkWithScenarios(options: ScenarioOptions): void {
+  try {
+    for (const scenario of Object.values(scenarios)) scenario.steps({ ...scenario.defaults, ...definedOnly(options) });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    throw new Error(message.replace(/\b(trialDays|retryDays|dunningDays|finalStatus|evidence)\b/g, (name) => FLAGS[name]));
+  }
 }
 
 export interface CliIo {

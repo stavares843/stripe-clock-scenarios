@@ -1,27 +1,19 @@
 import { DAY } from '../time';
-import { jump, setupSubscription } from './helpers';
+import { TimeoutError } from '../kit';
+import { EVIDENCE, isOneOf } from '../constants';
+import { jump, setupStep } from './helpers';
 import type { DisputeResult, StepDefinition } from '../types';
-
-// Stripe's test values for dispute evidence: they close the dispute as won or lost.
-const EVIDENCE = ['winning_evidence', 'losing_evidence'];
 
 const scenario = {
   name: 'dispute',
   summary: 'The first charge succeeds and is then disputed as fraudulent. Optionally submits test evidence to close it as won or lost.',
   defaults: { evidence: null, disputeTimeoutMs: 60000 },
   steps(options: Record<string, any>): StepDefinition[] {
-    if (options.evidence && !EVIDENCE.includes(options.evidence)) {
+    if (options.evidence != null && !isOneOf(EVIDENCE, options.evidence)) {
       throw new Error(`evidence must be one of ${EVIDENCE.join(', ')}`);
     }
     const steps: StepDefinition[] = [
-      {
-        name: 'setup',
-        description: 'Customer with pm_card_createDispute subscribes with no trial. The first charge succeeds.',
-        expect: ['active'],
-        async run(ctx) {
-          await setupSubscription(ctx, { paymentMethod: 'pm_card_createDispute' });
-        },
-      },
+      setupStep({ paymentMethod: 'pm_card_createDispute', expect: ['active'], outcome: 'The first charge succeeds.' }),
       {
         name: 'dispute-opened',
         description: 'Waits for the dispute on the first charge (charge.dispute.created). The subscription itself stays active.',
@@ -31,8 +23,8 @@ const scenario = {
           let found: DisputeResult;
           try {
             found = await find();
-          } catch (err: any) {
-            if (err.name !== 'TimeoutError') throw err;
+          } catch (err) {
+            if (!(err instanceof TimeoutError)) throw err;
             // pm_card_createDispute should dispute at once, but whether disputes follow clock time is
             // undocumented, so a one day advance is a hedge, reported as one.
             ctx.notice(

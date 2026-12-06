@@ -144,6 +144,16 @@ export async function pollUntil<T>(check: () => T | Promise<T>, options: PollOpt
   }
 }
 
+/** Resolves with `promise`, but a TimeoutError from it is replaced by makeError's error. */
+export async function onTimeout<T>(promise: Promise<T>, makeError: (err: TimeoutError) => Error): Promise<T> {
+  try {
+    return await promise;
+  } catch (err) {
+    if (err instanceof TimeoutError) throw makeError(err);
+    throw err;
+  }
+}
+
 // So runScenario can tell a real kit from a look-alike that would skip the guards.
 const KITS = new WeakSet<object>();
 
