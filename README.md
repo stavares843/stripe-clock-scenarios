@@ -214,6 +214,7 @@ npx stripe-clock-scenarios list
 npx stripe-clock-scenarios run trial-converts --price price_123
 npx stripe-clock-scenarios run renewal-fails --pause
 npx stripe-clock-scenarios run dispute --evidence losing_evidence
+npx stripe-clock-scenarios sweep
 ```
 
 | Option | Meaning |
@@ -301,6 +302,38 @@ it and cancels their subscriptions. If cleanup itself fails, the original
 error is still the one thrown, with the cleanup failures on
 `error.cleanupErrors`. Pass `keep: true` to leave everything in place for
 inspection in the Dashboard (Billing, Subscriptions, Simulations).
+
+### Sweeping up after killed runs
+
+A `finally` does not run when the process is killed outright (a CI job hits
+its time limit, a worker is killed with SIGKILL). So everything the kit
+creates is tagged: test clocks get a name starting with
+`stripe-clock-scenarios: ` (clocks have no metadata), and customers,
+subscriptions, payment methods, prices and products get
+`metadata.created_by = 'stripe-clock-scenarios'`. `sweep` finds what is left
+and removes it: it deletes the tagged clocks (which takes their customers and
+subscriptions with them) and archives the tagged prices and products. Nothing
+without the tag is touched.
+
+```sh
+npx stripe-clock-scenarios sweep --dry-run       # list only
+npx stripe-clock-scenarios sweep --older-than 60 # skip anything newer than an hour
+```
+
+```js
+const { sweep } = require('stripe-clock-scenarios');
+
+const { clocks, prices, products, errors } = await sweep({
+  apiKey: process.env.STRIPE_TEST_SECRET_KEY,
+  olderThanSeconds: 3600,
+});
+```
+
+`olderThanSeconds` (`--older-than` in minutes on the CLI) leaves recent
+objects alone, so a sweep does not delete the clock of a run that is still
+going in another job. It defaults to 0. A sweep that could not remove
+something reports it in `errors` (exit code 1 on the CLI) and carries on
+with the rest.
 
 ## Caveats
 

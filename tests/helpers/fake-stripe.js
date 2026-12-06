@@ -20,6 +20,7 @@ function createFakeStripe(config = {}) {
     customers: new Map(),
     subs: new Map(),
     prices: new Map(),
+    products: new Map(),
     disputes: new Map(),
     pms: new Map(),
     seq: 0,
@@ -27,6 +28,16 @@ function createFakeStripe(config = {}) {
   const readyAfter = config.readyAfter == null ? 2 : config.readyAfter;
   const staleReads = config.staleReads == null ? 1 : config.staleReads;
   const nextId = (prefix) => `${prefix}_${++state.seq}`;
+  // Wall clock time in unix seconds, for `created`. Follows the kit's fake time when given.
+  const wallNow = () => Math.floor((config.now ? config.now() : Date.UTC(2026, 0, 1)) / 1000);
+
+  function paginate(items, params = {}) {
+    let start = 0;
+    if (params.starting_after) start = items.findIndex((i) => i.id === params.starting_after) + 1;
+    const limit = params.limit || 10;
+    const data = items.slice(start, start + limit);
+    return { object: 'list', data, has_more: start + limit < items.length };
+  }
 
   function record(name, args) {
     calls.push({ name, args });
@@ -103,8 +114,7 @@ function createFakeStripe(config = {}) {
           if (config.liveKey) {
             throw stripeError('Test clocks are only available in test mode.', { statusCode: 400, type: 'StripeInvalidRequestError' });
           }
-          const data = [...state.clocks.values()].filter((c) => !c.deleted).map(publicClock);
-          return { object: 'list', data: data.slice(0, (params && params.limit) || 10), has_more: false };
+          return paginate([...state.clocks.values()].filter((c) => !c.deleted).map(publicClock), params);
         },
         async create(params) {
           record('testClocks.create', params);
@@ -115,6 +125,7 @@ function createFakeStripe(config = {}) {
             frozen_time: params.frozen_time,
             status: 'ready',
             name: params.name,
+            created: wallNow(),
             pending: 0,
             staleReads: 0,
           };
@@ -206,6 +217,10 @@ function createFakeStripe(config = {}) {
         state.pms.set(id, token);
         return { id, object: 'payment_method', livemode: false, customer: params.customer };
       },
+      async update(id, params) {
+        record('paymentMethods.update', { id, ...params });
+        return { id, object: 'payment_method', livemode: false, metadata: params.metadata || {} };
+      },
     },
     subscriptions: {
       async create(params) {
@@ -242,7 +257,26 @@ function createFakeStripe(config = {}) {
     prices: {
       async create(params) {
         record('prices.create', params);
-        const price = { id: nextId('price'), object: 'price', livemode: false, product: nextId('prod'), recurring: params.recurring, active: true };
+        const product = {
+          id: nextId('prod'),
+          object: 'product',
+          livemode: false,
+          active: true,
+          created: wallNow(),
+          name: params.product_data && params.product_data.name,
+          metadata: (params.product_data && params.product_data.metadata) || {},
+        };
+        state.products.set(product.id, product);
+        const price = {
+          id: nextId('price'),
+          object: 'price',
+          livemode: false,
+          product: product.id,
+          recurring: params.recurring,
+          active: true,
+          created: wallNow(),
+          metadata: params.metadata || {},
+        };
         state.prices.set(price.id, price);
         return { ...price };
       },
@@ -254,13 +288,27 @@ function createFakeStripe(config = {}) {
       },
       async update(id, params) {
         record('prices.update', { id, ...params });
+        const price = state.prices.get(id);
+        if (price) Object.assign(price, params);
         return { id, ...params };
+      },
+      async list(params) {
+        record('prices.list', params);
+        const all = [...state.prices.values()].filter((p) => params.active == null || p.active === params.active);
+        return paginate(all.map((p) => ({ ...p })), params);
       },
     },
     products: {
       async update(id, params) {
         record('products.update', { id, ...params });
+        const product = state.products.get(id);
+        if (product) Object.assign(product, params);
         return { id, ...params };
+      },
+      async list(params) {
+        record('products.list', params);
+        const all = [...state.products.values()].filter((p) => params.active == null || p.active === params.active);
+        return paginate(all.map((p) => ({ ...p })), params);
       },
     },
     charges: {
@@ -323,8 +371,8 @@ module.exports = { createFakeStripe, fakeTime, TEST_KEY, DAY };
 /** A kit wired to a fake client and fake time, so polling runs instantly. */
 function makeKit(config = {}, kitOptions = {}) {
   const { createKit } = require('../../lib/kit');
-  const stripe = createFakeStripe(config);
   const time = fakeTime();
+  const stripe = createFakeStripe({ now: time.now, ...config });
   const kit = createKit({ apiKey: TEST_KEY, client: stripe, sleep: time.sleep, now: time.now, pollIntervalMs: 1000, ...kitOptions });
   return { kit, stripe, time };
 }

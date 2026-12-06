@@ -148,6 +148,7 @@ test('the Stripe calls happen in scenario order and end with cleanup', async () 
     'prices.create',
     'customers.create',
     'paymentMethods.attach',
+    'paymentMethods.update',
     'customers.update',
     'subscriptions.create',
     'testClocks.advance',

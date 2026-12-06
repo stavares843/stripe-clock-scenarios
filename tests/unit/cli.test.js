@@ -80,3 +80,50 @@ test('unknown commands and missing scenario names exit 2', async () => {
   assert.equal(await main([], { env: {}, stdout: sink(), stderr: sink() }), 2);
   assert.equal(await main(['--help'], { env: {}, stdout: sink(), stderr: sink() }), 0);
 });
+
+test('sweep removes leftovers from earlier runs and reports them', async () => {
+  const { runScenario } = require('../../lib/runner');
+  const { kit, stripe } = makeKit();
+  const left = await runScenario('trial-converts', { kit, startTime: Date.UTC(2026, 0, 1) / 1000, keep: true });
+  const out = sink();
+  const code = await main(['sweep'], { env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' }, stdout: out, stderr: sink(), kit });
+  assert.equal(code, 0);
+  assert.match(out.text, new RegExp(`Did delete 1 test clock\\(s\\): ${left.ids.clockId}`));
+  assert.match(out.text, /Did archive 1 price/);
+  assert.ok(stripe.state.clocks.get(left.ids.clockId).deleted);
+});
+
+test('sweep --dry-run --json --older-than passes options and prints JSON', async () => {
+  let got;
+  const out = sink();
+  const code = await main(['sweep', '--dry-run', '--json', '--older-than', '90'], {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: out,
+    stderr: sink(),
+    sweep: async (options) => {
+      got = options;
+      return { dryRun: true, clocks: ['clock_1'], prices: [], products: [], errors: [] };
+    },
+  });
+  assert.equal(code, 0);
+  assert.equal(got.olderThanSeconds, 5400);
+  assert.equal(got.dryRun, true);
+  assert.equal(got.apiKey, 'sk_test_x');
+  assert.deepEqual(JSON.parse(out.text).clocks, ['clock_1']);
+});
+
+test('sweep exits 1 when something could not be removed, and 2 on a bad --older-than', async () => {
+  const err = sink();
+  const code = await main(['sweep'], {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: sink(),
+    stderr: err,
+    sweep: async () => ({ dryRun: false, clocks: ['clock_1'], prices: [], products: [], errors: [{ what: 'test clock', id: 'clock_1', message: 'busy' }] }),
+  });
+  assert.equal(code, 1);
+  assert.match(err.text, /could not remove test clock clock_1: busy/);
+  for (const bad of ['-1', 'abc', '']) {
+    assert.equal(await main(['sweep', '--older-than', bad], { env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' }, stdout: sink(), stderr: sink() }), 2);
+  }
+  assert.equal(await main(['sweep'], { env: { STRIPE_TEST_SECRET_KEY: 'sk_live_x' }, stdout: sink(), stderr: sink() }), 1);
+});
