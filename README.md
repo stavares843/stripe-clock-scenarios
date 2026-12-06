@@ -487,10 +487,19 @@ RUN_STRIPE_INTEGRATION=1 STRIPE_TEST_SECRET_KEY=sk_test_... npm run test:integra
 
 `npm test` never talks to Stripe, even with a key in the environment. The
 integration tests run only through `npm run test:integration` with
-`RUN_STRIPE_INTEGRATION=1`, and fail if the key is missing. In GitHub
-Actions, the "Stripe integration" workflow runs them on demand
-(`workflow_dispatch`) when the repository has a `STRIPE_TEST_SECRET_KEY`
-secret, and sweeps leftovers afterwards.
+`RUN_STRIPE_INTEGRATION=1`, and fail if the key is missing.
+
+In GitHub Actions, the "Stripe integration" workflow
+(`.github/workflows/integration.yml`) runs them against real Stripe with a
+test mode key. It runs on demand (`workflow_dispatch`) and on pushes to
+`main`, and only when the repository has a `STRIPE_TEST_KEY` secret
+(`STRIPE_TEST_SECRET_KEY` is accepted as a fallback); without one the job is
+skipped and a notice says why. Before installing anything it checks the key's
+prefix and refuses anything that is not `sk_test_` or `rk_test_`, so a
+`sk_live_` key never reaches the tests (the kit would refuse it too). The key
+is only ever passed through the environment and is never printed. Leftovers
+are swept at the end, even when a test fails. Secrets are not available to
+workflows started from forks, so the job is skipped there as well.
 
 ## License
 

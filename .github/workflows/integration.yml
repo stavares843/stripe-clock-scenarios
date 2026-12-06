@@ -1,34 +1,62 @@
 name: Stripe integration
-# Runs the scenarios against real Stripe in test mode. Manual only, and only
-# does anything when the repository has a STRIPE_TEST_SECRET_KEY secret.
+# Runs the scenarios against real Stripe in test mode. Runs on demand
+# (workflow_dispatch) and on pushes to main, but only when the repository has
+# a STRIPE_TEST_KEY secret (STRIPE_TEST_SECRET_KEY is read as a fallback).
+# Without one the integration job is skipped. The key must be a test mode key
+# (sk_test_ or rk_test_): the workflow refuses anything else before running,
+# and the kit refuses it again. The key is never printed.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
 concurrency:
   # One run at a time, so the sweep at the end cannot remove another run's clock.
   group: stripe-integration
   cancel-in-progress: false
 jobs:
+  check-key:
+    runs-on: ubuntu-latest
+    outputs:
+      has_key: ${{ steps.check.outputs.has_key }}
+    steps:
+      - id: check
+        env:
+          KEY: ${{ secrets.STRIPE_TEST_KEY || secrets.STRIPE_TEST_SECRET_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo "has_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_key=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No STRIPE_TEST_KEY secret, so the Stripe integration tests are skipped."
+          fi
+
   integration:
+    needs: check-key
+    if: needs.check-key.outputs.has_key == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+      STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_KEY || secrets.STRIPE_TEST_SECRET_KEY }}
       RUN_STRIPE_INTEGRATION: '1'
     steps:
-      - name: No secret, nothing to do
-        if: env.STRIPE_TEST_SECRET_KEY == ''
-        run: echo "::notice::The STRIPE_TEST_SECRET_KEY secret is not set, so the integration tests were not run."
-      - uses: actions/checkout@v4
-        if: env.STRIPE_TEST_SECRET_KEY != ''
-      - uses: actions/setup-node@v4
-        if: env.STRIPE_TEST_SECRET_KEY != ''
+      - name: Refuse anything but a test mode key
+        id: key
+        # Checks the prefix only and never prints the key.
+        run: |
+          case "$STRIPE_TEST_SECRET_KEY" in
+            sk_test_*|rk_test_*) echo "Key is a test mode key." ;;
+            sk_live_*|rk_live_*) echo "::error::The secret is a live mode key. Refusing to run."; exit 1 ;;
+            *) echo "::error::The secret is not a Stripe test mode key (sk_test_ or rk_test_). Refusing to run."; exit 1 ;;
+          esac
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
-      - if: env.STRIPE_TEST_SECRET_KEY != ''
-        run: npm ci
-      - if: env.STRIPE_TEST_SECRET_KEY != ''
-        run: npm run test:integration
+      - run: npm ci
+      - run: npm run test:integration
       - name: Sweep anything a failed or cancelled run left behind
-        if: always() && env.STRIPE_TEST_SECRET_KEY != ''
+        if: always() && steps.key.outcome == 'success'
         run: node bin/stripe-clock-scenarios.js sweep
