@@ -316,3 +316,71 @@ test('Ctrl+C while paused aborts the run and exits 130', async () => {
   assert.equal(code, 130);
   assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
 });
+
+const BAD_FLAGS = [
+  ['--trial-days', '0'],
+  ['--trial-days', '-3'],
+  ['--trial-days', '2.5'],
+  ['--trial-days', 'abc'],
+  ['--trial-days', ''],
+  ['--timeout', 'abc'],
+  ['--timeout', '0'],
+  ['--timeout', '-10'],
+  ['--timeout', 'Infinity'],
+  ['--timeout', ''],
+  ['--start', 'not a date'],
+  ['--start', ''],
+  ['--evidence', 'please_win'],
+];
+
+for (const [flag, value] of BAD_FLAGS) {
+  test(`run ${flag} "${value}" exits 2 with usage before any Stripe call`, async () => {
+    let called = false;
+    const err = sink();
+    const code = await main(['run', 'trial-converts', `${flag}=${value}`], {
+      env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+      stdout: sink(),
+      stderr: err,
+      runScenario: async () => {
+        called = true;
+      },
+    });
+    assert.equal(code, 2);
+    assert.equal(called, false);
+    assert.match(err.text, new RegExp(flag));
+    assert.match(err.text, /Usage:/);
+  });
+}
+
+test('run --json prints the result as JSON and nothing else', async () => {
+  const { kit } = makeKit();
+  const out = sink();
+  const code = await main(['run', 'trial-canceled', '--json', '--start', '2026-01-01T00:00:00Z'], {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: out,
+    stderr: sink(),
+    kit,
+  });
+  assert.equal(code, 0);
+  const result = JSON.parse(out.text);
+  assert.equal(result.scenario, 'trial-canceled');
+  assert.equal(result.cleanedUp, true);
+  assert.deepEqual(result.timeline.map((t) => t.name), ['setup', 'cancel-requested', 'trial-ended']);
+  assert.match(result.ids.clockId, /^clock_/);
+  assert.doesNotMatch(out.text, /sk_test/);
+});
+
+test('run --evidence closes the dispute with that evidence', async () => {
+  const { kit, stripe } = makeKit();
+  const out = sink();
+  const code = await main(['run', 'dispute', '--evidence', 'losing_evidence', '--json', '--start', '2026-01-01T00:00:00Z'], {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: out,
+    stderr: sink(),
+    kit,
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(JSON.parse(out.text).timeline.map((t) => t.name), ['setup', 'dispute-opened', 'dispute-closed']);
+  const update = stripe.calls.find((c) => c.name === 'disputes.update');
+  assert.equal(update.args.evidence.uncategorized_text, 'losing_evidence');
+});
