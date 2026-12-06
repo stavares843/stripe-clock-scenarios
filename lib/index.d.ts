@@ -263,7 +263,12 @@ export interface ScenarioOptions extends Partial<KitOptions> {
   maxStepSeconds?: number;
   signal?: AbortSignal;
   onStep?: (args: OnStepArgs) => void | Promise<void>;
-  onProgress?: (event: { type: 'step:start' | 'step:done'; step: Step } | { type: 'cleanup'; clockId: string }) => void;
+  onProgress?: (
+    event:
+      | { type: 'step:start' | 'step:done'; step: Step }
+      | { type: 'notice'; step: Step | null; message: string }
+      | { type: 'cleanup'; clockId: string }
+  ) => void;
   email?: string;
   customerName?: string;
   customerMetadata?: Record<string, string>;
@@ -284,6 +289,8 @@ export interface ScenarioResult {
   scenario: string;
   /** The run id the idempotency keys were built from. */
   runId: string;
+  /** Fallbacks and other things a step did that you should know about. */
+  notices: Array<{ step: string | null; message: string }>;
   ids: ScenarioIds;
   timeline: Array<{ name: string; at: string; frozenTime: number; status: string | null }>;
   kept: boolean;

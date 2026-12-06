@@ -133,8 +133,18 @@ Options: `evidence` (`'winning_evidence'` or `'losing_evidence'`, default none),
 | Step | Clock moves to | What happens in Stripe | Expect |
 | --- | --- | --- | --- |
 | `setup` | `T0` | Customer with `pm_card_createDispute`, subscription with no trial. The first charge succeeds. | `active` |
-| `dispute-opened` | (no move, see caveats) | Stripe opens a fraudulent dispute on that charge: `charge.dispute.created`. `data.dispute` holds it. | `active` |
+| `dispute-opened` | (no move; 1 day as a fallback, see below) | Stripe opens a fraudulent dispute on that charge: `charge.dispute.created`. `data.dispute` holds it. | `active` |
 | `dispute-closed` | (no move) | Only with `evidence`: submits Stripe's test evidence value and waits for the dispute to be `won` or `lost`. | `active` |
+
+**Dispute timing on test clocks is not guaranteed to follow clock time.**
+Stripe does not document whether a dispute on a clock object waits for the
+clock. The step expects the dispute right away and polls for up to
+`disputeTimeoutMs`. If nothing has appeared, it advances the clock by one day
+and polls again. That advance is a hedge, not a documented behavior: when it
+happens the run says so (a `note:` line on the CLI, a `notice` event in
+`onProgress`, an entry in `result.notices`, and `data.disputeFallback` set to
+`true`), so you know the dispute may have arrived because of the extra wait
+rather than the clock.
 
 A dispute does not change the subscription's status. What your app does about
 it (flag the account, pause access) is up to you, which is what `onStep` is for.
@@ -460,10 +470,11 @@ What this package could not confirm from Stripe's docs, so treat with care:
   `next_payment_attempt` to read. Check your settings.
 - **Dispute timing.** Stripe documents a separate test card for a dispute
   that arrives asynchronously, which implies that `pm_card_createDispute`
-  opens its dispute synchronously with the charge. The `dispute-opened` step
-  therefore expects to find it right away. It still polls for up to a minute
-  and, if nothing has appeared, advances the clock by one day and polls
-  again, in case a dispute on a clock object follows clock time.
+  opens its dispute synchronously with the charge. Whether a dispute on a
+  clock object follows clock time is not documented, so it is not
+  guaranteed. The `dispute-opened` step expects the dispute right away,
+  polls for up to a minute, and only then advances the clock one day as a
+  hedge, which it reports as a notice (see the dispute scenario).
 - **API versions.** Recent Stripe API versions moved `current_period_end` from
   the subscription onto its items. The kit reads either.
 

@@ -455,3 +455,16 @@ test('run renewal-fails without --final-status fails when the account leaves it 
   assert.equal(code, 1);
   assert.match(err.text, /dunning-ended/);
 });
+
+test('run prints the dispute fallback as a note', async () => {
+  const { kit } = makeKit({ disputeAfterSeconds: 3600 });
+  const out = sink();
+  const code = await main(['run', 'dispute', '--start', '2026-01-01T00:00:00Z'], {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: out,
+    stderr: sink(),
+    kit,
+  });
+  assert.equal(code, 0);
+  assert.match(out.text, /note: No dispute appeared .* advanced 1 day as a fallback/);
+});

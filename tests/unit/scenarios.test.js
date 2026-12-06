@@ -383,6 +383,7 @@ test('dispute: when no dispute shows up in time, the clock moves a day and the s
   assert.deepEqual(advances, [T0 + DAY]);
   assert.equal(seen[1].step.frozenTime, T0 + DAY);
   assert.equal(seen[1].data.dispute.reason, 'fraudulent');
+  assert.equal(seen[1].data.disputeFallback, true);
   // the first search ran for the whole disputeTimeoutMs before giving up
   const listsBeforeAdvance = stripe.calls.findIndex((c) => c.name === 'testClocks.advance');
   assert.ok(stripe.calls.slice(0, listsBeforeAdvance).filter((c) => c.name === 'charges.list').length > 1);
@@ -401,4 +402,22 @@ test('dispute: with no dispute even after the extra day, the step fails and clea
 test('dispute: by default the dispute is found without moving the clock', async () => {
   const { stripe } = await run('dispute');
   assert.equal(stripe.calls.filter((c) => c.name === 'testClocks.advance').length, 0);
+});
+
+test('dispute: the one day fallback is reported as a notice', async () => {
+  const { kit } = makeKit({ disputeAfterSeconds: 3600 });
+  const events = [];
+  const result = await runScenario('dispute', { kit, startTime: T0, onProgress: (e) => events.push(e) });
+  assert.equal(result.notices.length, 1);
+  assert.equal(result.notices[0].step, 'dispute-opened');
+  assert.match(result.notices[0].message, /advanced 1 day as a fallback/);
+  assert.match(result.notices[0].message, /not guarantee that dispute timing on test clocks follows clock time/);
+  const notice = events.find((e) => e.type === 'notice');
+  assert.equal(notice.step.name, 'dispute-opened');
+});
+
+test('dispute: no notice when the dispute is found right away', async () => {
+  const { result, seen } = await run('dispute');
+  assert.deepEqual(result.notices, []);
+  assert.equal(seen[1].data.disputeFallback, undefined);
 });
