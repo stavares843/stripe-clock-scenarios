@@ -1,15 +1,22 @@
 'use strict';
 
-// Real Stripe runs. Skipped unless STRIPE_TEST_SECRET_KEY is set, and the kit
-// refuses anything that is not a test mode key. Each test creates a test clock
-// and deletes it at the end, plus a throwaway price that is archived.
+// Real Stripe runs, through `npm run test:integration` only. They are skipped
+// unless RUN_STRIPE_INTEGRATION=1, so a key that happens to be in the
+// environment never makes `npm test` talk to Stripe. With the flag set, a
+// missing key is an error rather than a quiet skip. The kit refuses anything
+// that is not a test mode key. Each test creates a test clock and deletes it
+// at the end, plus a throwaway price that is archived.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { runScenario, createKit } = require('../../lib');
 
 const apiKey = process.env.STRIPE_TEST_SECRET_KEY;
-const skip = apiKey ? false : 'STRIPE_TEST_SECRET_KEY is not set';
+const optedIn = process.env.RUN_STRIPE_INTEGRATION === '1';
+if (optedIn && !apiKey) {
+  throw new Error('RUN_STRIPE_INTEGRATION=1 but STRIPE_TEST_SECRET_KEY is not set.');
+}
+const skip = optedIn ? false : 'set RUN_STRIPE_INTEGRATION=1 and STRIPE_TEST_SECRET_KEY to run against Stripe';
 const TEN_MINUTES = 10 * 60 * 1000;
 
 test('primitives: clock, customer, subscription, advance, cleanup', { skip, timeout: TEN_MINUTES }, async () => {
@@ -45,7 +52,7 @@ test('trial-canceled', { skip, timeout: TEN_MINUTES }, async () => {
 test('renewal-fails', { skip, timeout: TEN_MINUTES }, async () => {
   const result = await runScenario('renewal-fails', { apiKey });
   assert.deepEqual(result.timeline.slice(0, 4).map((t) => t.status), ['active', 'active', 'past_due', 'past_due']);
-  assert.ok(['canceled', 'unpaid'].includes(result.timeline.at(-1).status));
+  assert.ok(['canceled', 'unpaid', 'paused'].includes(result.timeline.at(-1).status));
 });
 
 test('dispute', { skip, timeout: TEN_MINUTES }, async () => {

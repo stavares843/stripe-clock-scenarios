@@ -32,7 +32,7 @@
     "node": ">=18.18"
   },
   "scripts": {
-    "test": "node --test tests/unit/*.test.js tests/integration/*.test.js",
+    "test": "node --test tests/unit/*.test.js",
     "test:integration": "node --test tests/integration/*.test.js"
   },
   "peerDependencies": {

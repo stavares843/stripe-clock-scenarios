@@ -414,6 +414,20 @@ What this package could not confirm from Stripe's docs, so treat with care:
 - **API versions.** Recent Stripe API versions moved `current_period_end` from
   the subscription onto its items. The kit reads either.
 
+## Developing
+
+```sh
+npm test                  # unit tests against an in-memory fake, never calls Stripe
+RUN_STRIPE_INTEGRATION=1 STRIPE_TEST_SECRET_KEY=sk_test_... npm run test:integration
+```
+
+`npm test` never talks to Stripe, even with a key in the environment. The
+integration tests run only through `npm run test:integration` with
+`RUN_STRIPE_INTEGRATION=1`, and fail if the key is missing. In GitHub
+Actions, the "Stripe integration" workflow runs them on demand
+(`workflow_dispatch`) when the repository has a `STRIPE_TEST_SECRET_KEY`
+secret, and sweeps leftovers afterwards.
+
 ## License
 
 MIT
