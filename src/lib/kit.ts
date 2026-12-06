@@ -1,31 +1,36 @@
-'use strict';
+import { assertTestModeKey, assertTestModeClient, assertNotLive, TestModeRequiredError } from './guard';
+import { HOUR, DAY, toUnix, iso } from './time';
+import type {
+  AdvanceResult, CleanupResult, ClockRef, ClockResult, CustomerRef, CustomerResult, DisputeResult, Kit, KitOptions,
+  KitSettings, PaymentMethodResult, PollOptions, PriceInfo, PriceRef, StripeApi, StripeObject, SubscribeResult,
+  Subscription, SubscriptionRef, SweepOptions, SweepResult, TestClock, TimeInput, WaitOptions,
+} from './types';
 
-const { assertTestModeKey, assertTestModeClient, assertNotLive, TestModeRequiredError } = require('./guard');
-const { HOUR, DAY, toUnix, iso } = require('./time');
+export { HOUR, DAY };
 
-const DEFAULTS = {
+const DEFAULTS: KitSettings = {
   pollIntervalMs: 2000,
   advanceTimeoutMs: 120000,
   statusTimeoutMs: 30000,
   cleanupWaitMs: 30000,
 };
 
-class TimeoutError extends Error {
-  constructor(message) {
+export class TimeoutError extends Error {
+  constructor(message?: string) {
     super(message);
     this.name = 'TimeoutError';
   }
 }
 
-class ClockFailedError extends Error {
-  constructor(message) {
+export class ClockFailedError extends Error {
+  constructor(message?: string) {
     super(message);
     this.name = 'ClockFailedError';
   }
 }
 
-function loadStripe() {
-  let mod;
+function loadStripe(): new (key: string, config: Record<string, unknown>) => StripeApi {
+  let mod: any;
   try {
     mod = require('stripe');
   } catch (err) {
@@ -37,38 +42,33 @@ function loadStripe() {
 }
 
 /** Accepts an id string, a primitive's return value ({ clockId }), or a Stripe object ({ id }). */
-function idOf(value, key, what) {
+export function idOf(value: unknown, key: string, what: string): string {
   if (typeof value === 'string' && value.length > 0) return value;
-  if (value && typeof value[key] === 'string') return value[key];
-  if (value && typeof value.id === 'string') return value.id;
+  const v = value as Record<string, unknown> | null | undefined;
+  if (v && typeof v[key] === 'string') return v[key] as string;
+  if (v && typeof v.id === 'string') return v.id;
   throw new TypeError(`Expected a ${what} id, a ${what} object, or the result of the primitive that created it`);
 }
 
 /** End of the current billing period. Newer API versions moved it onto the subscription items. */
-function periodEnd(subscription) {
+export function periodEnd(subscription: Subscription | null | undefined): number | undefined {
   if (!subscription) return undefined;
   if (typeof subscription.current_period_end === 'number') return subscription.current_period_end;
   const items = subscription.items && subscription.items.data;
   if (items && items.length) {
-    const ends = items.map((i) => i.current_period_end).filter((n) => typeof n === 'number');
+    const ends: number[] = items.map((i: { current_period_end?: unknown }) => i.current_period_end).filter((n: unknown) => typeof n === 'number');
     if (ends.length) return Math.min(...ends);
   }
   return undefined;
 }
 
-// Everything the kit creates is tagged, so sweep() can find leftovers from a
-// run that was killed before it could clean up. Clocks have no metadata, so
-// they are tagged by name instead.
-const CREATED_BY = 'stripe-clock-scenarios';
-const CLOCK_NAME_PREFIX = `${CREATED_BY}: `;
-const tag = (metadata) => ({ ...(metadata || {}), created_by: CREATED_BY });
+// Tagged so sweep() can find a killed run's leftovers; clocks have no metadata, so by name.
+export const CREATED_BY = 'stripe-clock-scenarios';
+export const CLOCK_NAME_PREFIX = `${CREATED_BY}: ` as const;
+const tag = (metadata?: Record<string, string>) => ({ ...(metadata || {}), created_by: CREATED_BY });
 
-/**
- * Request options carrying an idempotency key, or none. With the same key,
- * Stripe returns the first response instead of creating a second object, so
- * a create that is retried after a dropped connection does not duplicate it.
- */
-function requestOptions(idempotencyKey) {
+/** With an idempotency key, a create retried after a dropped connection returns the first object. */
+function requestOptions(idempotencyKey: unknown): [] | [{ idempotencyKey: string }] {
   if (idempotencyKey == null) return [];
   if (typeof idempotencyKey !== 'string' || idempotencyKey.length === 0 || idempotencyKey.length > 255) {
     throw new TypeError('idempotencyKey must be a non-empty string of at most 255 characters');
@@ -77,16 +77,15 @@ function requestOptions(idempotencyKey) {
 }
 
 /** A key derived from another one, for a second create inside the same primitive. */
-const subKey = (idempotencyKey, suffix) => (idempotencyKey == null ? undefined : `${idempotencyKey}:${suffix}`);
+const subKey = (idempotencyKey: string | undefined, suffix: string) => (idempotencyKey == null ? undefined : `${idempotencyKey}:${suffix}`);
 
-// sweep() leaves anything younger than this alone, so a run still in
-// progress in another job keeps its clock.
-const DEFAULT_SWEEP_AGE_SECONDS = 3600;
+// sweep() leaves anything younger alone, so a run in progress elsewhere keeps its clock.
+export const DEFAULT_SWEEP_AGE_SECONDS = 3600;
 
 const POLL_DEFAULTS = { timeoutMs: 30000, intervalMs: 1000 };
 
 /** The error a poll or a scenario stops with once its AbortSignal fires. */
-function abortError(signal) {
+function abortError(signal: AbortSignal | null | undefined): Error {
   const reason = signal && signal.reason;
   if (reason instanceof Error) return reason;
   const err = new Error(reason !== undefined ? String(reason) : 'The operation was aborted');
@@ -94,16 +93,16 @@ function abortError(signal) {
   return err;
 }
 
-function throwIfAborted(signal) {
+export function throwIfAborted(signal: AbortSignal | null | undefined): void {
   if (signal && signal.aborted) throw abortError(signal);
 }
 
 /** Resolves with `promise`, or rejects as soon as `signal` aborts. */
-function raceAbort(promise, signal) {
+export function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | null | undefined): Promise<T> {
   if (!signal) return promise;
   if (signal.aborted) return Promise.reject(abortError(signal));
-  let onAbort;
-  const aborted = new Promise((_, reject) => {
+  let onAbort: () => void;
+  const aborted = new Promise<never>((_, reject) => {
     onAbort = () => reject(abortError(signal));
     signal.addEventListener('abort', onAbort, { once: true });
   });
@@ -111,38 +110,33 @@ function raceAbort(promise, signal) {
 }
 
 /** Copies `obj` without the keys whose value is undefined, so they do not override defaults. */
-function definedOnly(obj) {
-  const out = {};
+function definedOnly<T extends object>(obj: T | undefined): Partial<T> {
+  const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj || {})) {
     if (value !== undefined) out[key] = value;
   }
-  return out;
+  return out as Partial<T>;
 }
 
-function assertPositiveMs(value, name) {
+function assertPositiveMs(value: unknown, name: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     throw new RangeError(`${name} must be a finite number of milliseconds greater than 0, got ${String(value)}`);
   }
   return value;
 }
 
-/**
- * Generic poller: calls `check` until it returns a truthy value, then returns it.
- * Useful for waiting on your own app's state too (a DB row, an API response).
- * `timeoutMs` defaults to 30000 and `intervalMs` to 1000. With `signal` (an
- * AbortSignal) it stops with an AbortError as soon as the signal fires.
- */
-async function pollUntil(check, options = {}) {
-  const { timeoutMs, intervalMs, sleep, now, describe, signal } = { ...POLL_DEFAULTS, ...definedOnly(options) };
+/** Calls check until it returns something truthy; also for your own app's state. A fired signal stops it. */
+export async function pollUntil<T>(check: () => T | Promise<T>, options: PollOptions = {}): Promise<NonNullable<T>> {
+  const { timeoutMs, intervalMs, sleep, now, describe, signal }: PollOptions & typeof POLL_DEFAULTS = { ...POLL_DEFAULTS, ...definedOnly(options) };
   assertPositiveMs(timeoutMs, 'timeoutMs');
   assertPositiveMs(intervalMs, 'intervalMs');
-  const wait = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const wait = sleep || ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const clock = now || Date.now;
   const start = clock();
   for (;;) {
     throwIfAborted(signal);
     const result = await check();
-    if (result) return result;
+    if (result) return result as NonNullable<T>;
     if (clock() - start >= timeoutMs) {
       throw new TimeoutError(`Timed out after ${timeoutMs}ms waiting for ${describe ? describe() : 'condition'}`);
     }
@@ -150,35 +144,30 @@ async function pollUntil(check, options = {}) {
   }
 }
 
-// Every kit createKit returns, so runScenario can tell a real kit from a
-// look-alike object that would skip the guards.
-const KITS = new WeakSet();
+// So runScenario can tell a real kit from a look-alike that would skip the guards.
+const KITS = new WeakSet<object>();
 
-function isKit(value) {
-  return Boolean(value) && KITS.has(value);
+export function isKit(value: unknown): value is Kit {
+  return Boolean(value) && KITS.has(value as object);
 }
 
 /**
- * Creates the kit. `apiKey` is always required and always checked. When you
- * hand in your own `client`, its key is checked too where the client exposes
- * it, and before the first write the kit makes two read-only calls: it lists
- * test clocks, which only works in test mode, and reads the balance, which
- * must say livemode: false. It stops if either fails.
+ * apiKey is always checked, and a client's key where it can be read. Before the first write the
+ * kit lists test clocks (test mode only) and reads the balance, which must say livemode: false.
  */
-function createKit(options = {}) {
+export function createKit(options: KitOptions = {} as KitOptions): Kit {
   const apiKey = assertTestModeKey(options.apiKey);
   if (options.client) assertTestModeClient(options.client);
-  // Only the timing values are kept on kit.settings. The key and the client
-  // stay in this closure, so logging or serializing the kit never prints them.
-  const settings = { ...DEFAULTS };
-  for (const name of Object.keys(DEFAULTS)) {
-    if (options[name] !== undefined) settings[name] = options[name];
+  // The key and the client stay in this closure, so logging the kit never prints them.
+  const settings: KitSettings = { ...DEFAULTS };
+  for (const name of Object.keys(DEFAULTS) as (keyof KitSettings)[]) {
+    if (options[name] !== undefined) settings[name] = options[name] as number;
     assertPositiveMs(settings[name], name);
   }
-  const sleep = options.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const sleep = options.sleep || ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = options.now || Date.now;
 
-  let stripe = options.client;
+  let stripe: StripeApi = options.client;
   if (!stripe) {
     const Stripe = loadStripe();
     stripe = new Stripe(apiKey, {
@@ -187,23 +176,21 @@ function createKit(options = {}) {
     });
   }
 
-  // options.signal is the default for every wait. A method's own `signal`
-  // option overrides it, and `signal: null` turns it off (cleanup does that).
-  const poll = (check, opts) => pollUntil(check, { sleep, now, signal: options.signal, ...definedOnly(opts) });
+  // options.signal is every wait's default; a method's own signal overrides it, and null turns it off.
+  const poll = <T>(check: () => T | Promise<T>, opts?: PollOptions): Promise<NonNullable<T>> =>
+    pollUntil(check, { sleep, now, signal: options.signal, ...definedOnly(opts) });
 
-  // Test clocks only exist in test mode, so listing them fails with a live
-  // key whatever the client looks like. An empty list carries no livemode to
-  // check, so the balance, which always has one, is read too. Run once,
-  // before the first write; a failed probe runs again on the next call.
-  let verified = null;
-  function verifyTestMode() {
+  // Listing clocks fails with a live key; an empty list has no livemode, so the balance is read too.
+  // A failed probe runs again on the next call.
+  let verified: Promise<true> | null = null;
+  function verifyTestMode(): Promise<true> {
     if (!verified) {
       verified = (async () => {
         let list;
         try {
           list = await stripe.testHelpers.testClocks.list({ limit: 1 });
-        } catch (err) {
-          const refusal = new TestModeRequiredError(
+        } catch (err: any) {
+          const refusal: Error = new TestModeRequiredError(
             `Could not list test clocks, so this client is not usable in test mode. Refusing to make any changes. (${err && err.message})`
           );
           refusal.cause = err;
@@ -216,8 +203,8 @@ function createKit(options = {}) {
         let balance;
         try {
           balance = await stripe.balance.retrieve();
-        } catch (err) {
-          const refusal = new TestModeRequiredError(
+        } catch (err: any) {
+          const refusal: Error = new TestModeRequiredError(
             `Could not read the balance to confirm test mode. Refusing to make any changes. (${err && err.message})`
           );
           refusal.cause = err;
@@ -228,16 +215,16 @@ function createKit(options = {}) {
             `The balance did not report livemode: false (got ${balance ? String(balance.livemode) : 'no balance'}). Refusing to make any changes.`
           );
         }
-        return true;
+        return true as const;
       })();
       verified.catch(() => {
         verified = null;
       });
     }
-    return verified;
+    return verified!;
   }
 
-  async function createClock(frozenTime = new Date(now()), { name, idempotencyKey } = {}) {
+  async function createClock(frozenTime: TimeInput = new Date(now()), { name, idempotencyKey }: { name?: string; idempotencyKey?: string } = {}): Promise<ClockResult> {
     const frozen = toUnix(frozenTime);
     const reqOpts = requestOptions(idempotencyKey);
     await verifyTestMode();
@@ -254,7 +241,7 @@ function createKit(options = {}) {
     return { clockId: clock.id, frozenTime: clock.frozen_time, status: clock.status, clock };
   }
 
-  async function setPaymentMethod(customer, paymentMethod, { idempotencyKey } = {}) {
+  async function setPaymentMethod(customer: CustomerRef, paymentMethod: string, { idempotencyKey }: { idempotencyKey?: string } = {}): Promise<PaymentMethodResult> {
     const customerId = idOf(customer, 'customerId', 'customer');
     const reqOpts = requestOptions(idempotencyKey);
     await verifyTestMode();
@@ -270,7 +257,12 @@ function createKit(options = {}) {
     return { customerId, paymentMethodId: pm.id, paymentMethod: pm };
   }
 
-  async function createCustomerOnClock(clock, { paymentMethod = 'pm_card_visa', email, name, metadata, idempotencyKey } = {}) {
+  async function createCustomerOnClock(
+    clock: ClockRef,
+    { paymentMethod = 'pm_card_visa', email, name, metadata, idempotencyKey }: {
+      paymentMethod?: string | null; email?: string; name?: string; metadata?: Record<string, string>; idempotencyKey?: string;
+    } = {},
+  ): Promise<CustomerResult> {
     const clockId = idOf(clock, 'clockId', 'test clock');
     const reqOpts = requestOptions(idempotencyKey);
     await verifyTestMode();
@@ -286,7 +278,7 @@ function createKit(options = {}) {
       ),
       'customer'
     );
-    let paymentMethodId = null;
+    let paymentMethodId: string | null = null;
     if (paymentMethod) {
       ({ paymentMethodId } = await setPaymentMethod(customer.id, paymentMethod, {
         idempotencyKey: subKey(idempotencyKey, 'payment-method'),
@@ -295,11 +287,15 @@ function createKit(options = {}) {
     return { clockId, customerId: customer.id, paymentMethodId, customer };
   }
 
-  async function subscribe(customer, price, { trialDays, trialEnd, params, idempotencyKey } = {}) {
+  async function subscribe(
+    customer: CustomerRef,
+    price: PriceRef,
+    { trialDays, trialEnd, params, idempotencyKey }: { trialDays?: number; trialEnd?: TimeInput; params?: Record<string, unknown>; idempotencyKey?: string } = {},
+  ): Promise<SubscribeResult> {
     const customerId = idOf(customer, 'customerId', 'customer');
     const priceId = idOf(price, 'priceId', 'price');
     const reqOpts = requestOptions(idempotencyKey);
-    const body = { customer: customerId, items: [{ price: priceId }], ...(params || {}) };
+    const body: Record<string, any> = { customer: customerId, items: [{ price: priceId }], ...(params || {}) };
     body.metadata = tag(body.metadata);
     await verifyTestMode();
     if (trialEnd != null) body.trial_end = toUnix(trialEnd);
@@ -314,13 +310,16 @@ function createKit(options = {}) {
     };
   }
 
-  async function retrieveClock(clockId) {
+  async function retrieveClock(clockId: string): Promise<TestClock> {
     return assertNotLive(await stripe.testHelpers.testClocks.retrieve(clockId), 'test clock');
   }
 
-  async function waitForClockReady(clock, { timeoutMs = settings.advanceTimeoutMs, intervalMs = settings.pollIntervalMs, atLeast, signal } = {}) {
+  async function waitForClockReady(
+    clock: ClockRef,
+    { timeoutMs = settings.advanceTimeoutMs, intervalMs = settings.pollIntervalMs, atLeast, signal }: WaitOptions & { atLeast?: number } = {},
+  ): Promise<TestClock> {
     const clockId = idOf(clock, 'clockId', 'test clock');
-    let last;
+    let last: TestClock | undefined;
     return poll(
       async () => {
         last = await retrieveClock(clockId);
@@ -339,12 +338,12 @@ function createKit(options = {}) {
     );
   }
 
-  /**
-   * Moves the clock forward to `to` and waits until Stripe has finished
-   * processing. With `maxStepSeconds`, a long jump is split into several
-   * advances so each stays inside Stripe's per-advance limit.
-   */
-  async function advance(clock, to, { timeoutMs = settings.advanceTimeoutMs, intervalMs = settings.pollIntervalMs, maxStepSeconds, signal } = {}) {
+  /** Moves the clock to `to` and waits for Stripe; maxStepSeconds splits a jump to stay inside the per-advance limit. */
+  async function advance(
+    clock: ClockRef,
+    to: TimeInput,
+    { timeoutMs = settings.advanceTimeoutMs, intervalMs = settings.pollIntervalMs, maxStepSeconds, signal }: WaitOptions & { maxStepSeconds?: number } = {},
+  ): Promise<AdvanceResult> {
     const clockId = idOf(clock, 'clockId', 'test clock');
     const target = toUnix(to);
     await verifyTestMode();
@@ -369,10 +368,14 @@ function createKit(options = {}) {
     return { clockId, frozenTime: current.frozen_time, status: current.status, jumps, clock: current };
   }
 
-  async function waitForSubscriptionStatus(subscription, expected, { timeoutMs = settings.statusTimeoutMs, intervalMs = settings.pollIntervalMs, expand, signal } = {}) {
+  async function waitForSubscriptionStatus(
+    subscription: SubscriptionRef,
+    expected: string | string[],
+    { timeoutMs = settings.statusTimeoutMs, intervalMs = settings.pollIntervalMs, expand, signal }: WaitOptions & { expand?: string[] } = {},
+  ): Promise<Subscription> {
     const subscriptionId = idOf(subscription, 'subscriptionId', 'subscription');
     const wanted = Array.isArray(expected) ? expected : [expected];
-    let last;
+    let last: Subscription | undefined;
     return poll(
       async () => {
         last = await stripe.subscriptions.retrieve(subscriptionId, expand ? { expand } : undefined);
@@ -388,11 +391,10 @@ function createKit(options = {}) {
     );
   }
 
-  /**
-   * Uses your price if you pass one, otherwise creates a throwaway monthly
-   * "Pro plan" price. `created` tells cleanup whether to archive it.
-   */
-  async function ensurePrice({ price, currency = 'usd', unitAmount = 1500, interval = 'month', productName = 'Pro plan (stripe-clock-scenarios)', idempotencyKey } = {}) {
+  /** Your price, or a throwaway monthly "Pro plan" one; created tells cleanup whether to archive it. */
+  async function ensurePrice({ price, currency = 'usd', unitAmount = 1500, interval = 'month', productName = 'Pro plan (stripe-clock-scenarios)', idempotencyKey }: {
+    price?: PriceRef; currency?: string; unitAmount?: number; interval?: 'day' | 'week' | 'month' | 'year'; productName?: string; idempotencyKey?: string;
+  } = {}): Promise<PriceInfo> {
     const reqOpts = requestOptions(idempotencyKey);
     await verifyTestMode();
     if (price) {
@@ -419,7 +421,7 @@ function createKit(options = {}) {
   }
 
   /** Products with prices cannot be deleted, so throwaway ones are archived instead. */
-  async function archivePrice(priceInfo) {
+  async function archivePrice(priceInfo: PriceInfo | null | undefined): Promise<{ archived: boolean; priceId?: string; productId?: string }> {
     if (!priceInfo || !priceInfo.created) return { archived: false };
     await verifyTestMode();
     await stripe.prices.update(priceInfo.priceId, { active: false });
@@ -427,17 +429,16 @@ function createKit(options = {}) {
     return { archived: true, priceId: priceInfo.priceId, productId: priceInfo.productId };
   }
 
-  const isGone = (err) => Boolean(err) && (err.code === 'resource_missing' || err.statusCode === 404);
+  const isGone = (err: any): boolean => Boolean(err) && (err.code === 'resource_missing' || err.statusCode === 404);
 
   /**
-   * Deleting a clock deletes its customers and cancels their subscriptions.
-   * A clock that is still advancing (a run stopped mid jump) is given up to
-   * `timeoutMs` to become ready first, and a failed delete is retried twice.
-   * `timeoutMs` defaults to cleanupWaitMs or advanceTimeoutMs, whichever is
-   * longer: an advance is allowed that long, so a shorter wait would give up
-   * on a clock that is still within its time.
+   * Deleting a clock removes its customers and subscriptions. An advancing clock gets timeoutMs to
+   * be ready first, at least advanceTimeoutMs since an advance may take that long.
    */
-  async function cleanup(clock, { timeoutMs = Math.max(settings.cleanupWaitMs, settings.advanceTimeoutMs), intervalMs = settings.pollIntervalMs } = {}) {
+  async function cleanup(
+    clock: ClockRef,
+    { timeoutMs = Math.max(settings.cleanupWaitMs, settings.advanceTimeoutMs), intervalMs = settings.pollIntervalMs }: { timeoutMs?: number; intervalMs?: number } = {},
+  ): Promise<CleanupResult> {
     const clockId = idOf(clock, 'clockId', 'test clock');
     await verifyTestMode();
     try {
@@ -462,9 +463,9 @@ function createKit(options = {}) {
     }
   }
 
-  async function listAll(resource, params) {
-    const out = [];
-    let startingAfter;
+  async function listAll<T extends StripeObject>(resource: { list(params?: Record<string, unknown>): Promise<{ data: T[]; has_more?: boolean }> }, params?: Record<string, unknown>): Promise<T[]> {
+    const out: T[] = [];
+    let startingAfter: string | undefined;
     for (;;) {
       const page = await resource.list({ limit: 100, ...params, ...(startingAfter ? { starting_after: startingAfter } : {}) });
       for (const item of page.data) out.push(assertNotLive(item));
@@ -474,25 +475,18 @@ function createKit(options = {}) {
   }
 
   /**
-   * Finds what earlier runs left behind (a killed process, a run with keep)
-   * and removes it: deletes test clocks whose name starts with
-   * "stripe-clock-scenarios: ", and archives active prices and products whose
-   * metadata.created_by is "stripe-clock-scenarios". Nothing else is touched.
-   * `olderThanSeconds` (default 3600) skips anything created more recently,
-   * so a run in progress elsewhere is left alone. 0 sweeps everything tagged.
-   * An object with no `created` time is only swept when it is 0. `dryRun`
-   * only lists.
+   * Removes what killed or kept runs left: clocks by name prefix, and prices and products tagged
+   * created_by. olderThanSeconds keeps a run in progress elsewhere; nothing untagged is touched.
    */
-  async function sweep({ olderThanSeconds = DEFAULT_SWEEP_AGE_SECONDS, dryRun = false } = {}) {
+  async function sweep({ olderThanSeconds = DEFAULT_SWEEP_AGE_SECONDS, dryRun = false }: SweepOptions = {}): Promise<SweepResult> {
     if (typeof olderThanSeconds !== 'number' || !Number.isFinite(olderThanSeconds) || olderThanSeconds < 0) {
       throw new RangeError(`olderThanSeconds must be a finite number of seconds, 0 or more, got ${String(olderThanSeconds)}`);
     }
     await verifyTestMode();
     const cutoff = Math.floor(now() / 1000) - olderThanSeconds;
-    // Without a creation time an object's age is unknown, so it is only
-    // treated as old when the caller asked to sweep everything.
-    const old = (obj) => (typeof obj.created === 'number' ? obj.created <= cutoff : olderThanSeconds === 0);
-    const ours = (obj) => Boolean(obj.metadata) && obj.metadata.created_by === CREATED_BY;
+    // An unknown age counts as old only when the caller asked to sweep everything.
+    const old = (obj: StripeObject): boolean => (typeof obj.created === 'number' ? obj.created <= cutoff : olderThanSeconds === 0);
+    const ours = (obj: StripeObject): boolean => Boolean(obj.metadata) && obj.metadata.created_by === CREATED_BY;
 
     const clocks = (await listAll(stripe.testHelpers.testClocks))
       .filter((c) => typeof c.name === 'string' && c.name.startsWith(CLOCK_NAME_PREFIX) && old(c))
@@ -500,12 +494,12 @@ function createKit(options = {}) {
     const prices = (await listAll(stripe.prices, { active: true })).filter((p) => ours(p) && old(p)).map((p) => p.id);
     const products = (await listAll(stripe.products, { active: true })).filter((p) => ours(p) && old(p)).map((p) => p.id);
 
-    const result = { dryRun: Boolean(dryRun), clocks, prices, products, errors: [] };
+    const result: SweepResult = { dryRun: Boolean(dryRun), clocks, prices, products, errors: [] };
     if (dryRun) return result;
-    const attempt = async (what, id, fn) => {
+    const attempt = async (what: string, id: string, fn: () => Promise<unknown>): Promise<void> => {
       try {
         await fn();
-      } catch (err) {
+      } catch (err: any) {
         result.errors.push({ what, id, message: err && err.message, error: err });
       }
     };
@@ -516,7 +510,7 @@ function createKit(options = {}) {
   }
 
   /** Waits until one of the customer's charges carries a dispute. */
-  async function findDispute(customer, { timeoutMs = 60000, intervalMs = settings.pollIntervalMs, signal } = {}) {
+  async function findDispute(customer: CustomerRef, { timeoutMs = 60000, intervalMs = settings.pollIntervalMs, signal }: WaitOptions = {}): Promise<DisputeResult> {
     const customerId = idOf(customer, 'customerId', 'customer');
     return poll(
       async () => {
@@ -529,7 +523,7 @@ function createKit(options = {}) {
             return { customerId, chargeId: charge.id, disputeId: dispute.id, dispute };
           }
         }
-        return null;
+        return null as DisputeResult | null;
       },
       { timeoutMs, intervalMs, signal, describe: () => `a dispute on a charge for customer ${customerId}` }
     );
@@ -552,11 +546,8 @@ function createKit(options = {}) {
     pollUntil: poll,
     settings,
   };
-  // Non-enumerable: the client holds the key, and JSON.stringify(kit) or
-  // console.log(kit) should not walk into it.
+  // Non-enumerable: the client holds the key, and logging the kit must not walk into it.
   Object.defineProperty(kit, 'stripe', { value: stripe, enumerable: false, writable: false });
   KITS.add(kit);
-  return kit;
+  return kit as Kit;
 }
-
-module.exports = { CREATED_BY, CLOCK_NAME_PREFIX, DEFAULT_SWEEP_AGE_SECONDS, createKit, isKit, pollUntil, raceAbort, throwIfAborted, periodEnd, idOf, TimeoutError, ClockFailedError, HOUR, DAY };

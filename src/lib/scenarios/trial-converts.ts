@@ -1,14 +1,13 @@
-'use strict';
+import { HOUR, DAY } from '../time';
+import { jump, setupSubscription, currentPeriodEnd, latestInvoice } from './helpers';
+import type { StepDefinition } from '../types';
 
-const { HOUR, DAY } = require('../time');
-const { jump, setupSubscription, currentPeriodEnd, latestInvoice } = require('./helpers');
-
-module.exports = {
+const scenario = {
   name: 'trial-converts',
   summary: 'A trial with a working card ends, the first invoice is paid, and the subscription renews once.',
   defaults: { trialDays: 7 },
-  steps(options) {
-    const steps = [
+  steps(options: Record<string, any>): StepDefinition[] {
+    const steps: StepDefinition[] = [
       {
         name: 'setup',
         description: `Customer with pm_card_visa subscribes with a ${options.trialDays} day trial.`,
@@ -18,15 +17,14 @@ module.exports = {
         },
       },
     ];
-    // Stripe sends customer.subscription.trial_will_end three days before the
-    // trial ends. For a trial of 3 days or less it fires at creation instead.
+    // trial_will_end fires three days before the end, or at creation for a trial of 3 days or less.
     if (options.trialDays > 3) {
       steps.push({
         name: 'trial-will-end',
         description: 'Two days before the trial ends (inside the 3 day trial_will_end window).',
         expect: ['trialing'],
         async run(ctx) {
-          await jump(ctx, ctx.subscription.subscription.trial_end - 2 * DAY);
+          await jump(ctx, ctx.subscription!.subscription.trial_end! - 2 * DAY);
         },
       });
     }
@@ -36,13 +34,12 @@ module.exports = {
         description: 'Two hours after the trial ends: the first paid invoice is finalized, charged and paid.',
         expect: ['active'],
         async run(ctx) {
-          await jump(ctx, ctx.subscription.subscription.trial_end + 2 * HOUR);
+          await jump(ctx, ctx.subscription!.subscription.trial_end! + 2 * HOUR);
         },
         verify(ctx, subscription) {
           const { invoice, problem } = latestInvoice(subscription);
           if (problem) return problem;
-          // Until the trial-end invoice exists, latest_invoice is the $0 one
-          // from the start of the trial, which is paid too.
+          // Until the trial-end invoice exists, latest_invoice is the paid $0 one from the trial's start.
           if (invoice.billing_reason !== 'subscription_cycle') {
             return `the latest invoice ${invoice.id} has billing_reason ${invoice.billing_reason}, expected the subscription_cycle invoice for the end of the trial`;
           }
@@ -79,3 +76,5 @@ module.exports = {
     return steps;
   },
 };
+
+export = scenario;

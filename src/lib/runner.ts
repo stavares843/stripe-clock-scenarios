@@ -1,13 +1,19 @@
-'use strict';
+import { randomUUID } from 'node:crypto';
+import { createKit, isKit, raceAbort, throwIfAborted, TimeoutError } from './kit';
+import { TestModeRequiredError } from './guard';
+import { scenarios } from './scenarios';
+import { iso, toUnix, maxStepForPrice } from './time';
+import type {
+  Kit, KitOptions, ScenarioContext, ScenarioDefinition, ScenarioName, ScenarioOptions, ScenarioResult, Step,
+  Subscription, SweepOptions, SweepResult,
+} from './types';
 
-const { randomUUID } = require('node:crypto');
-const { createKit, isKit, raceAbort, throwIfAborted, TimeoutError } = require('./kit');
-const { TestModeRequiredError } = require('./guard');
-const { scenarios } = require('./scenarios');
-const { iso, toUnix, maxStepForPrice } = require('./time');
+export class ScenarioStepError extends Error {
+  declare step?: Step;
+  declare result?: ScenarioResult;
+  declare cleanupErrors?: Error[];
 
-class ScenarioStepError extends Error {
-  constructor(message, { step, cause } = {}) {
+  constructor(message?: string, { step, cause }: { step?: Step; cause?: unknown } = {}) {
     super(message);
     this.name = 'ScenarioStepError';
     this.step = step;
@@ -15,24 +21,19 @@ class ScenarioStepError extends Error {
   }
 }
 
-function resolveScenario(scenario) {
+function resolveScenario(scenario: ScenarioName | ScenarioDefinition): ScenarioDefinition {
   if (scenario && typeof scenario === 'object') return scenario;
-  const found = scenarios[scenario];
+  const found = (scenarios as Record<string, ScenarioDefinition>)[scenario];
   if (!found) {
     throw new Error(`Unknown scenario "${scenario}". Available: ${Object.keys(scenarios).join(', ')}`);
   }
   return found;
 }
 
-/**
- * Runs a step's own check (an invoice was paid, a retry happened, nothing was
- * charged) on fresh reads until it passes or the status timeout runs out.
- * `def.verify(ctx, subscription)` returns null when satisfied, or a sentence
- * saying what is wrong.
- */
-async function verifyStep(kit, ctx, def, step, first, options) {
-  const id = ctx.subscription.subscriptionId;
-  let problem = null;
+/** Runs a step's own check on fresh reads until it returns null or the status timeout runs out. */
+async function verifyStep(kit: Kit, ctx: ScenarioContext, def: StepDef, step: Step, first: Subscription, options: ScenarioOptions): Promise<Subscription> {
+  const id = ctx.subscription!.subscriptionId;
+  let problem: string | null = null;
   let latest = first;
   let fresh = false;
   try {
@@ -40,24 +41,24 @@ async function verifyStep(kit, ctx, def, step, first, options) {
       async () => {
         if (fresh) latest = await ctx.stripe.subscriptions.retrieve(id, { expand: ['latest_invoice'] });
         fresh = true;
-        problem = await def.verify(ctx, latest);
+        problem = await def.verify!(ctx, latest);
         return problem ? null : latest;
       },
       {
         timeoutMs: options.statusTimeoutMs != null ? options.statusTimeoutMs : kit.settings.statusTimeoutMs,
         intervalMs: kit.settings.pollIntervalMs,
         signal: ctx.signal,
-        describe: () => problem,
+        describe: () => problem as string,
       }
     );
-  } catch (err) {
+  } catch (err: any) {
     if (!(err instanceof TimeoutError)) throw err;
     throw new ScenarioStepError(`Step "${def.name}" check failed: ${problem}`, { step, cause: err });
   }
 }
 
-function resolveKit(options) {
-  if (options.kit === undefined) return createKit(options);
+function resolveKit(options: Partial<KitOptions> & { kit?: Kit }): Kit {
+  if (options.kit === undefined) return createKit(options as KitOptions);
   if (!isKit(options.kit)) {
     throw new TestModeRequiredError(
       'options.kit must be a kit returned by createKit(), which checks the key. Pass apiKey (and optionally client) instead.'
@@ -66,13 +67,13 @@ function resolveKit(options) {
   return options.kit;
 }
 
+type StepDef = ReturnType<ScenarioDefinition['steps']>[number];
+
 /**
- * Runs a scenario end to end: clock, price, customer, subscription, each time
- * jump in order, then deletes the clock (and archives a throwaway price) even
- * when a step or your callback throws. With `signal` (an AbortSignal) the run
- * stops at the next wait once the signal fires, and cleanup still runs.
+ * Runs a scenario end to end, then deletes the clock and archives a throwaway price even when a
+ * step or your callback throws. A fired signal stops the run at the next wait; cleanup still runs.
  */
-async function runScenario(scenarioOrName, options = {}) {
+export async function runScenario(scenarioOrName: ScenarioName | ScenarioDefinition, options: ScenarioOptions = {}): Promise<ScenarioResult> {
   const scenario = resolveScenario(scenarioOrName);
   const kit = resolveKit(options);
   const stripe = kit.stripe;
@@ -85,14 +86,10 @@ async function runScenario(scenarioOrName, options = {}) {
     throw new TypeError('runId must be 1 to 100 letters, digits, "-" or "_"');
   }
 
-  const ctx = {
+  const ctx: ScenarioContext = {
     runId,
     stepKey: 'start',
-    /**
-     * Idempotency key for one create call: the same run id, step and object
-     * always give the same key, so a retried request returns the first
-     * object instead of making a second one.
-     */
+    // The same run, step and object always give the same key, so a retry returns the first object.
     idempotencyKey: (what) => `stripe-clock-scenarios:${runId}:${ctx.stepKey}:${what}`,
     kit,
     stripe,
@@ -104,25 +101,24 @@ async function runScenario(scenarioOrName, options = {}) {
     customer: null,
     subscription: null,
     data: {},
+    notice: () => {},
   };
-  const timeline = [];
-  const notices = [];
-  const result = { scenario: scenario.name, runId, ids: {}, timeline, notices, kept: Boolean(options.keep), cleanedUp: false };
-  let current = null;
+  const timeline: ScenarioResult['timeline'] = [];
+  const notices: ScenarioResult['notices'] = [];
+  const result: ScenarioResult = { scenario: scenario.name, runId, ids: {}, timeline, notices, kept: Boolean(options.keep), cleanedUp: false };
+  let current: Step | null = null;
   /** Something the user should know about how a step ran, such as a fallback it took. */
   ctx.notice = (message) => {
     notices.push({ step: current ? current.name : null, message });
     report({ type: 'notice', step: current, message });
   };
 
-  let failure;
-  // Proves the client is in test mode before anything is created. Nothing to
-  // clean up yet, so a refusal is thrown as is.
+  let failure: any;
+  // Nothing exists yet to clean up, so a refusal is thrown as is.
   await kit.verifyTestMode();
 
   try {
-    // The clock goes first: it is test mode only, so if anything were off it
-    // fails here, before a product or price exists.
+    // The clock goes first: it is test mode only, so a problem fails here, before a price exists.
     const start = options.startTime != null ? toUnix(options.startTime) : undefined;
     ctx.clock = await kit.createClock(start, { name: scenario.name, idempotencyKey: ctx.idempotencyKey('clock') });
     result.ids.clockId = ctx.clock.clockId;
@@ -135,7 +131,7 @@ async function runScenario(scenarioOrName, options = {}) {
 
     for (let index = 0; index < steps.length; index += 1) {
       const def = steps[index];
-      const step = { index, name: def.name, description: def.description, expect: def.expect || null };
+      const step: Step = { index, name: def.name, description: def.description, expect: def.expect || null };
       throwIfAborted(ctx.signal);
       ctx.stepKey = `${index}-${def.name}`;
       current = step;
@@ -143,14 +139,14 @@ async function runScenario(scenarioOrName, options = {}) {
 
       try {
         await def.run(ctx);
-      } catch (err) {
+      } catch (err: any) {
         throw new ScenarioStepError(`Step "${def.name}" failed: ${err.message}`, { step, cause: err });
       }
 
       if (ctx.customer) result.ids.customerId = ctx.customer.customerId;
       if (ctx.subscription) result.ids.subscriptionId = ctx.subscription.subscriptionId;
 
-      let subscription = null;
+      let subscription: Subscription | null = null;
       if (ctx.subscription) {
         const id = ctx.subscription.subscriptionId;
         if (def.expect) {
@@ -160,7 +156,7 @@ async function runScenario(scenarioOrName, options = {}) {
               timeoutMs: options.statusTimeoutMs,
               signal: ctx.signal,
             });
-          } catch (err) {
+          } catch (err: any) {
             if (!(err instanceof TimeoutError)) throw err;
             throw new ScenarioStepError(
               `Step "${def.name}" expected the subscription to be ${def.expect.join(' or ')}. ${err.message}`,
@@ -170,13 +166,14 @@ async function runScenario(scenarioOrName, options = {}) {
         } else {
           subscription = await stripe.subscriptions.retrieve(id, { expand: ['latest_invoice'] });
         }
-        if (def.verify) subscription = await verifyStep(kit, ctx, def, step, subscription, options);
-        ctx.subscription = { ...ctx.subscription, subscription, status: subscription.status };
+        // Set on both paths above; the try around the wait hides that from the compiler.
+        if (def.verify) subscription = await verifyStep(kit, ctx, def, step, subscription!, options);
+        ctx.subscription = { ...ctx.subscription, subscription: subscription!, status: subscription!.status };
       }
 
       const customer = ctx.customer ? await stripe.customers.retrieve(ctx.customer.customerId) : null;
-      step.frozenTime = ctx.clock.frozenTime;
-      step.at = iso(ctx.clock.frozenTime);
+      step.frozenTime = ctx.clock!.frozenTime;
+      step.at = iso(ctx.clock!.frozenTime);
       step.status = subscription ? subscription.status : null;
       timeline.push({ name: step.name, at: step.at, frozenTime: step.frozenTime, status: step.status });
       report({ type: 'step:done', step });
@@ -186,7 +183,7 @@ async function runScenario(scenarioOrName, options = {}) {
           const pending = Promise.resolve(
             options.onStep({
               step,
-              clock: ctx.clock.clock,
+              clock: ctx.clock!.clock,
               customer,
               subscription,
               stripe,
@@ -196,7 +193,7 @@ async function runScenario(scenarioOrName, options = {}) {
             })
           );
           await raceAbort(pending, ctx.signal);
-        } catch (err) {
+        } catch (err: any) {
           throw new ScenarioStepError(`onStep for "${def.name}" threw: ${err.message}`, { step, cause: err });
         }
       }
@@ -204,24 +201,23 @@ async function runScenario(scenarioOrName, options = {}) {
   } catch (err) {
     failure = err;
   } finally {
-    const cleanupErrors = [];
+    const cleanupErrors: Error[] = [];
     if (!options.keep) {
       if (ctx.clock) {
         try {
-          // An advance in this run may take up to its advanceTimeoutMs, which
-          // can be longer than the kit's, so the wait for it covers that too.
+          // This run's advanceTimeoutMs can be longer than the kit's, so the wait covers it.
           const advanceTimeoutMs = opts.advanceTimeoutMs != null ? opts.advanceTimeoutMs : kit.settings.advanceTimeoutMs;
           await kit.cleanup(ctx.clock, { timeoutMs: Math.max(kit.settings.cleanupWaitMs, advanceTimeoutMs) });
           result.cleanedUp = true;
           report({ type: 'cleanup', clockId: ctx.clock.clockId });
-        } catch (err) {
+        } catch (err: any) {
           cleanupErrors.push(err);
         }
       }
       if (ctx.priceInfo) {
         try {
           await kit.archivePrice(ctx.priceInfo);
-        } catch (err) {
+        } catch (err: any) {
           cleanupErrors.push(err);
         }
       }
@@ -229,13 +225,12 @@ async function runScenario(scenarioOrName, options = {}) {
     if (failure) {
       if (cleanupErrors.length) failure.cleanupErrors = cleanupErrors;
       failure.result = result;
-      // A throw inside finally replaces the pending one, which is what we want:
-      // the scenario's own failure is reported, cleanup errors ride along.
+      // Replaces the pending throw: the scenario's own failure is reported, cleanup errors ride along.
       // eslint-disable-next-line no-unsafe-finally
       throw failure;
     }
     if (cleanupErrors.length) {
-      const err = new Error(`Scenario passed but cleanup failed: ${cleanupErrors.map((e) => e.message).join('; ')}`);
+      const err: Error & { cleanupErrors?: Error[]; result?: ScenarioResult } = new Error(`Scenario passed but cleanup failed: ${cleanupErrors.map((e) => e.message).join('; ')}`);
       err.cleanupErrors = cleanupErrors;
       err.result = result;
       // eslint-disable-next-line no-unsafe-finally
@@ -245,17 +240,12 @@ async function runScenario(scenarioOrName, options = {}) {
   return result;
 }
 
-/**
- * Removes what earlier runs left behind. Takes the same apiKey / client /
- * kit options as runScenario, plus olderThanSeconds and dryRun.
- */
-async function sweep(options = {}) {
+/** Removes what earlier runs left behind; the same apiKey, client and kit options as runScenario. */
+export async function sweep(options: (Partial<KitOptions> & { kit?: Kit }) & SweepOptions = {}): Promise<SweepResult> {
   const kit = resolveKit(options);
   return kit.sweep({ olderThanSeconds: options.olderThanSeconds, dryRun: options.dryRun });
 }
 
-function listScenarios() {
+export function listScenarios(): Array<{ name: string; summary: string; defaults: Record<string, unknown> }> {
   return Object.values(scenarios).map((s) => ({ name: s.name, summary: s.summary, defaults: s.defaults }));
 }
-
-module.exports = { runScenario, sweep, listScenarios, ScenarioStepError };

@@ -1,12 +1,12 @@
-'use strict';
+import { parseArgs } from 'node:util';
+import readline = require('node:readline');
+import { runScenario, sweep, listScenarios } from './runner';
+import { DEFAULT_SWEEP_AGE_SECONDS } from './kit';
+import { assertTestModeKey } from './guard';
+import renewalFails = require('./scenarios/renewal-fails');
+import type { Kit, ScenarioOptions, ScenarioResult, SweepResult } from './types';
 
-const { parseArgs } = require('node:util');
-const readline = require('node:readline');
-const { runScenario, sweep, listScenarios } = require('./runner');
-const { DEFAULT_SWEEP_AGE_SECONDS } = require('./kit');
-const { assertTestModeKey } = require('./guard');
-
-const USAGE = `Usage:
+export const USAGE = `Usage:
   stripe-clock-scenarios list
   stripe-clock-scenarios run <scenario> [options]
   stripe-clock-scenarios sweep [--older-than <minutes>] [--dry-run] [--json]
@@ -45,30 +45,38 @@ metadata.created_by is "stripe-clock-scenarios"):
 
 The key is read from STRIPE_TEST_SECRET_KEY and must start with sk_test_ or rk_test_.`;
 
-/**
- * Resolves when Enter is pressed. Rejects when the input closes first (Ctrl+D,
- * a closed pipe) or the run is aborted, so the scenario stops and cleans up
- * instead of carrying on with nobody watching.
- */
-function waitForEnter(input, output, { signal, onInterrupt } = {}) {
-  return new Promise((resolve, reject) => {
+interface Writable {
+  write(chunk: string): unknown;
+}
+
+interface ProcessLike {
+  on(event: string, listener: () => void): unknown;
+  removeListener(event: string, listener: () => void): unknown;
+}
+
+/** Rejects when the input closes or the run aborts first, so nobody-watching runs stop and clean up. */
+export function waitForEnter(
+  input: unknown,
+  output: unknown,
+  { signal, onInterrupt }: { signal?: AbortSignal; onInterrupt?: () => void } = {},
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     if (signal && signal.aborted) {
       reject(signal.reason instanceof Error ? signal.reason : new Error('Interrupted'));
       return;
     }
     const rl = readline.createInterface({ input, output });
     let settled = false;
-    const finish = (fn, value) => {
+    const finish = (fn: (value?: any) => void, value?: unknown) => {
       if (settled) return;
       settled = true;
       if (signal) signal.removeEventListener('abort', onAbort);
       fn(value);
       rl.close();
     };
-    const onAbort = () => finish(reject, signal.reason instanceof Error ? signal.reason : new Error('Interrupted'));
+    const onAbort = () => finish(reject, signal!.reason instanceof Error ? signal!.reason : new Error('Interrupted'));
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
-    // In a terminal, readline reads Ctrl+C itself instead of the process
-    // getting SIGINT. Hand it to the same handler.
+    // In a terminal readline takes Ctrl+C instead of the process; hand it to the same handler.
     rl.on('SIGINT', () => {
       if (onInterrupt) onInterrupt();
       else finish(reject, new Error('Interrupted'));
@@ -79,9 +87,9 @@ function waitForEnter(input, output, { signal, onInterrupt } = {}) {
 }
 
 const EVIDENCE_VALUES = ['winning_evidence', 'losing_evidence'];
-const { END_STATUSES } = require('./scenarios/renewal-fails');
+const { END_STATUSES } = renewalFails;
 
-function parseWholeDays(raw, flag) {
+function parseWholeDays(raw: string, flag: string): number {
   if (!/^\d+$/.test(raw) || Number(raw) < 1) {
     throw new Error(`${flag} must be a whole number of days, 1 or more. Got "${raw}".`);
   }
@@ -89,8 +97,8 @@ function parseWholeDays(raw, flag) {
 }
 
 /** Turns the run flags into scenario options, throwing on a value that does not parse. */
-function parseRunOptions(values) {
-  const options = {};
+function parseRunOptions(values: Record<string, any>): ScenarioOptions {
+  const options: ScenarioOptions = {};
   if (values['trial-days'] !== undefined) {
     options.trialDays = parseWholeDays(values['trial-days'], '--trial-days');
   }
@@ -105,12 +113,12 @@ function parseRunOptions(values) {
   }
   if (values['final-status'] !== undefined) {
     const raw = values['final-status'];
-    const list = raw.split(',').map((s) => s.trim()).filter(Boolean);
+    const list: string[] = raw.split(',').map((s: string) => s.trim()).filter(Boolean);
     const bad = list.filter((s) => !END_STATUSES.includes(s));
     if (list.length === 0 || bad.length) {
       throw new Error(`--final-status must be a comma separated list of ${END_STATUSES.join(', ')}. Got "${raw}".`);
     }
-    options.finalStatus = [...new Set(list)];
+    options.finalStatus = [...new Set(list)] as ScenarioOptions['finalStatus'];
   }
   if (values.timeout !== undefined) {
     const raw = values.timeout;
@@ -136,14 +144,27 @@ function parseRunOptions(values) {
   return options;
 }
 
-async function main(argv, io = {}) {
+export interface CliIo {
+  env?: Record<string, string | undefined>;
+  stdout?: Writable;
+  stderr?: Writable;
+  stdin?: { isTTY?: boolean };
+  /** Test seams: stand-ins for the real runScenario and sweep. */
+  runScenario?: (scenario: any, options: ScenarioOptions) => Promise<any>;
+  sweep?: (options: any) => Promise<any>;
+  kit?: Kit;
+  process?: ProcessLike;
+  exit?: (code: number) => void;
+}
+
+export async function main(argv: string[], io: CliIo = {}): Promise<number> {
   const env = io.env || process.env;
   const out = io.stdout || process.stdout;
   const err = io.stderr || process.stderr;
   const run = io.runScenario || runScenario;
   const print = (line = '') => out.write(`${line}\n`);
 
-  let parsed;
+  let parsed: { values: Record<string, any>; positionals: string[] };
   try {
     parsed = parseArgs({
       args: argv,
@@ -166,7 +187,7 @@ async function main(argv, io = {}) {
         help: { type: 'boolean', short: 'h' },
       },
     });
-  } catch (e) {
+  } catch (e: any) {
     err.write(`${e.message}\n\n${USAGE}\n`);
     return 2;
   }
@@ -198,11 +219,11 @@ async function main(argv, io = {}) {
     olderThanSeconds = minutes * 60;
   }
 
-  let runOptions = {};
+  let runOptions: ScenarioOptions = {};
   if (command === 'run') {
     try {
       runOptions = parseRunOptions(values);
-    } catch (e) {
+    } catch (e: any) {
       err.write(`${e.message}\n\n${USAGE}\n`);
       return 2;
     }
@@ -214,10 +235,10 @@ async function main(argv, io = {}) {
     return 2;
   }
 
-  let apiKey;
+  let apiKey: string;
   try {
     apiKey = assertTestModeKey(env.STRIPE_TEST_SECRET_KEY);
-  } catch (e) {
+  } catch (e: any) {
     err.write(`${e.message}\nSet STRIPE_TEST_SECRET_KEY to a test mode key.\n`);
     return 1;
   }
@@ -225,7 +246,7 @@ async function main(argv, io = {}) {
   if (command === 'sweep') {
     const doSweep = io.sweep || sweep;
     try {
-      const result = await doSweep({ apiKey, kit: io.kit, olderThanSeconds, dryRun: Boolean(values['dry-run']) });
+      const result: SweepResult = await doSweep({ apiKey, kit: io.kit, olderThanSeconds, dryRun: Boolean(values['dry-run']) });
       if (values.json) {
         const errors = result.errors.map(({ what, id, message }) => ({ what, id, message }));
         print(JSON.stringify({ ...result, errors }, null, 2));
@@ -237,13 +258,13 @@ async function main(argv, io = {}) {
       }
       for (const e of result.errors) err.write(`  could not remove ${e.what} ${e.id}: ${e.message}\n`);
       return result.errors.length ? 1 : 0;
-    } catch (e) {
+    } catch (e: any) {
       err.write(`Sweep failed: ${e.message}\n`);
       return 1;
     }
   }
 
-  const options = { apiKey, price: values.price, keep: values.keep, immediate: values.immediate, ...runOptions };
+  const options: ScenarioOptions = { apiKey, price: values.price, keep: values.keep, immediate: values.immediate, ...runOptions };
   if (io.kit) options.kit = io.kit;
 
   options.onProgress = (event) => {
@@ -256,14 +277,12 @@ async function main(argv, io = {}) {
     if (event.type === 'cleanup') print(`Deleted test clock ${event.clockId}`);
   };
 
-  // Ctrl+C or a SIGTERM from a CI runner: stop at the next wait, let the
-  // runner's cleanup delete the clock and archive the price, then exit 130.
-  // A second signal exits at once.
-  const proc = io.process || process;
-  const exit = io.exit || ((code) => process.exit(code));
+  // Ctrl+C or a CI SIGTERM stops at the next wait and lets cleanup run, then exits 130; a second exits at once.
+  const proc: ProcessLike = io.process || process;
+  const exit = io.exit || ((code: number) => process.exit(code));
   const controller = new AbortController();
-  let interrupted = null;
-  const onSignal = (name) => {
+  let interrupted: string | null = null;
+  const onSignal = (name: string) => {
     if (interrupted) {
       err.write(`Second ${name}: exiting without finishing cleanup. Run "stripe-clock-scenarios sweep --older-than 0" to remove what is left (it also removes any other run in progress).\n`);
       exit(130);
@@ -283,7 +302,7 @@ async function main(argv, io = {}) {
   }
 
   try {
-    const result = await run(scenarioName, options);
+    const result: ScenarioResult = await run(scenarioName as Parameters<typeof runScenario>[0], options);
     if (interrupted) return 130;
     if (values.json) print(JSON.stringify(result, null, 2));
     else {
@@ -292,7 +311,7 @@ async function main(argv, io = {}) {
       if (result.kept) print(`  Kept test clock ${result.ids.clockId}. Delete it when done.`);
     }
     return 0;
-  } catch (e) {
+  } catch (e: any) {
     if (interrupted) err.write(`Scenario ${scenarioName} interrupted by ${interrupted}.\n`);
     else err.write(`Scenario ${scenarioName} failed: ${e.message}\n`);
     if (e.cleanupErrors) {
@@ -308,5 +327,3 @@ async function main(argv, io = {}) {
     proc.removeListener('SIGTERM', onSigterm);
   }
 }
-
-module.exports = { main, waitForEnter, USAGE };
