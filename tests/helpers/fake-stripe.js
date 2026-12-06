@@ -91,6 +91,15 @@ function createFakeStripe(config = {}) {
     state,
     testHelpers: {
       testClocks: {
+        async list(params) {
+          record('testClocks.list', params);
+          // Stripe rejects test helper endpoints for a live key.
+          if (config.liveKey) {
+            throw stripeError('Test clocks are only available in test mode.', { statusCode: 400, type: 'StripeInvalidRequestError' });
+          }
+          const data = [...state.clocks.values()].filter((c) => !c.deleted).map((c) => ({ ...c }));
+          return { object: 'list', data: data.slice(0, (params && params.limit) || 10), has_more: false };
+        },
         async create(params) {
           record('testClocks.create', params);
           const clock = {
@@ -256,6 +265,13 @@ function createFakeStripe(config = {}) {
       },
     },
   };
+  // Emulate how stripe-node stores the key, so the client key guard can read it.
+  if (config.authenticatorKey) {
+    stripe._authenticator = Object.assign(async () => {}, { _apiKey: config.authenticatorKey });
+  }
+  if (config.authField) {
+    stripe.getApiField = (key) => (key === 'auth' ? config.authField : undefined);
+  }
   return stripe;
 }
 

@@ -92,3 +92,86 @@ test('a live mode object coming back from Stripe stops the kit', async () => {
   const { kit } = makeKit({ liveClock: true });
   await assert.rejects(kit.createClock(new Date('2026-01-01T00:00:00Z')), TestModeRequiredError);
 });
+
+test('a live key inside an injected stripe-node client is refused before any request', async () => {
+  const Stripe = require('stripe');
+  const live = new Stripe('sk_live_abc123');
+  assert.throws(() => createKit({ apiKey: 'sk_test_x', client: live }), (err) => {
+    assert.ok(err instanceof TestModeRequiredError);
+    assert.match(err.message, /"client"/);
+    assert.doesNotMatch(err.message, /abc123/);
+    return true;
+  });
+  // A test key inside a real client is accepted.
+  assert.ok(createKit({ apiKey: 'sk_test_x', client: new Stripe('sk_test_abc123') }));
+});
+
+test('runScenario with a test apiKey and a live client makes no calls', async () => {
+  const stripe = createFakeStripe({ authenticatorKey: 'sk_live_abc' });
+  await assert.rejects(runScenario('trial-converts', { apiKey: 'sk_test_x', client: stripe }), TestModeRequiredError);
+  assert.equal(stripe.calls.length, 0);
+});
+
+test('a live key in the older "auth" api field is refused too', () => {
+  const stripe = createFakeStripe({ authField: 'Bearer rk_live_abc' });
+  assert.throws(() => createKit({ apiKey: 'sk_test_x', client: stripe }), TestModeRequiredError);
+  const ok = createFakeStripe({ authField: 'Bearer sk_test_abc' });
+  assert.ok(createKit({ apiKey: 'sk_test_x', client: ok }));
+});
+
+test('a client whose key cannot be read is probed with a read-only call before any write', async () => {
+  const stripe = createFakeStripe({ liveKey: true });
+  await assert.rejects(runScenario('trial-converts', { apiKey: 'sk_test_x', client: stripe }), (err) => {
+    assert.ok(err instanceof TestModeRequiredError);
+    assert.match(err.message, /test clocks/);
+    return true;
+  });
+  assert.deepEqual(stripe.calls.map((c) => c.name), ['testClocks.list']);
+});
+
+test('every kit primitive that writes runs the probe first', async () => {
+  for (const call of [
+    (kit) => kit.createClock(1767225600),
+    (kit) => kit.ensurePrice(),
+    (kit) => kit.createCustomerOnClock('clock_1'),
+    (kit) => kit.subscribe('cus_1', 'price_1'),
+    (kit) => kit.setPaymentMethod('cus_1', 'pm_card_visa'),
+    (kit) => kit.advance('clock_1', 1767225600),
+    (kit) => kit.archivePrice({ created: true, priceId: 'price_1', productId: 'prod_1' }),
+    (kit) => kit.cleanup('clock_1'),
+  ]) {
+    const stripe = createFakeStripe({ liveKey: true });
+    const kit = createKit({ apiKey: 'sk_test_x', client: stripe });
+    await assert.rejects(call(kit), TestModeRequiredError);
+    assert.deepEqual(stripe.calls.map((c) => c.name), ['testClocks.list']);
+  }
+});
+
+test('the probe runs once per kit', async () => {
+  const { kit, stripe } = makeKit();
+  await kit.createClock(new Date('2026-01-01T00:00:00Z'));
+  await kit.createClock(new Date('2026-01-01T00:00:00Z'));
+  assert.equal(stripe.calls.filter((c) => c.name === 'testClocks.list').length, 1);
+});
+
+test('the clock is created before the price, so a refusal leaves no product behind', async () => {
+  const { kit, stripe } = makeKit({ fail: { 'testClocks.create': new Error('live mode') } });
+  await assert.rejects(runScenario('trial-converts', { kit }), /live mode/);
+  assert.ok(!stripe.calls.some((c) => c.name === 'prices.create'));
+});
+
+test('runScenario refuses a kit that did not come from createKit', async () => {
+  const stripe = createFakeStripe();
+  const { kit } = makeKit();
+  const lookalike = { ...kit, stripe };
+  await assert.rejects(runScenario('trial-converts', { kit: lookalike }), TestModeRequiredError);
+  await assert.rejects(runScenario('trial-converts', { kit: { stripe } }), TestModeRequiredError);
+  assert.equal(stripe.calls.length, 0);
+});
+
+test('runScenario probes an injected kit before any write', async () => {
+  const stripe = createFakeStripe({ liveKey: true });
+  const kit = createKit({ apiKey: 'sk_test_x', client: stripe });
+  await assert.rejects(runScenario('trial-converts', { kit }), TestModeRequiredError);
+  assert.deepEqual(stripe.calls.map((c) => c.name), ['testClocks.list']);
+});

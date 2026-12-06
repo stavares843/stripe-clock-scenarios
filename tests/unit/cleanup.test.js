@@ -83,9 +83,15 @@ test('archiving still runs when deleting the clock fails', async () => {
 });
 
 test('a failure before the clock exists makes no delete call', async () => {
-  const { kit, stripe } = makeKit({ fail: { 'prices.create': new Error('rate limited') } });
+  const { kit, stripe } = makeKit({ fail: { 'testClocks.create': new Error('rate limited') } });
   await assert.rejects(runScenario('trial-converts', { kit }), /rate limited/);
   assert.ok(!callNames(stripe).includes('testClocks.del'));
+});
+
+test('a price failure after the clock exists still deletes the clock', async () => {
+  const { kit, stripe } = makeKit({ fail: { 'prices.create': new Error('rate limited') } });
+  await assert.rejects(runScenario('trial-converts', { kit }), /rate limited/);
+  assert.ok(callNames(stripe).includes('testClocks.del'));
 });
 
 test('keep: true leaves the clock and price in place', async () => {

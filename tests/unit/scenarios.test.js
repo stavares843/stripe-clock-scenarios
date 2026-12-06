@@ -143,8 +143,9 @@ test('the Stripe calls happen in scenario order and end with cleanup', async () 
     .map((c) => c.name)
     .filter((n) => !n.endsWith('.retrieve'));
   assert.deepEqual(writes, [
-    'prices.create',
+    'testClocks.list',
     'testClocks.create',
+    'prices.create',
     'customers.create',
     'paymentMethods.attach',
     'customers.update',
