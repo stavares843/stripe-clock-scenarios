@@ -81,16 +81,69 @@ test('renewal-fails goes active, past_due, past_due, canceled', async () => {
 });
 
 test('renewal-fails follows next_payment_attempt one retry at a time', async () => {
-  const { stripe } = await run('renewal-fails');
+  const { stripe, seen } = await run('renewal-fails');
   const targets = stripe.calls.filter((c) => c.name === 'testClocks.advance').map((c) => c.args.frozen_time);
   const renewal = T0 + 30 * DAY;
   assert.deepEqual(targets, [
     renewal + 2 * HOUR,
-    renewal + 5 * DAY,
-    // retries the fake schedules at 6, 8, 10, 12 and 14 days
-    ...[6, 8, 10, 12, 14].map((d) => renewal + d * DAY + 2 * HOUR),
+    // retries the fake schedules at 2, 4, 6, 8, 10, 12 and 14 days
+    ...[2, 4, 6, 8, 10, 12, 14].map((d) => renewal + d * DAY + 2 * HOUR),
   ]);
+  assert.equal(seen[3].data.firstRetryAt, renewal + 2 * DAY);
 });
+
+test('renewal-fails: a first retry later than retryDays is followed, not failed', async () => {
+  // Smart Retries can put the first retry after day 5. The fake retries every 7 days here.
+  const { seen } = await run('renewal-fails', {}, { retryEvery: 7 * DAY });
+  const renewal = T0 + 30 * DAY;
+  assert.deepEqual(statuses(seen), ['active', 'active', 'past_due', 'past_due', 'canceled']);
+  assert.equal(seen[3].step.frozenTime, renewal + 7 * DAY + 2 * HOUR);
+  assert.equal(seen[3].subscription.latest_invoice.attempt_count, 2);
+});
+
+test('renewal-fails: no retry scheduled fails the retrying step with a clear message', async () => {
+  const { kit, stripe } = makeKit({ retryEvery: 30 * DAY });
+  await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0 }), (err) => {
+    assert.equal(err.step.name, 'retrying');
+    assert.match(err.message, /no retry scheduled .*next_payment_attempt is null/);
+    return true;
+  });
+  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+});
+
+test('renewal-fails: a first retry later than dunningDays fails the retrying step', async () => {
+  const { kit } = makeKit({ retryEvery: 7 * DAY });
+  await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, retryDays: 5, dunningDays: 6 }), (err) => {
+    assert.equal(err.step.name, 'retrying');
+    assert.match(err.message, /first retry at .* later than dunningDays \(6\)/);
+    return true;
+  });
+});
+
+test('renewal-fails ends past_due when the account leaves it past due', async () => {
+  const { seen } = await run('renewal-fails', { finalStatus: ['past_due'] }, { dunningEndStatus: 'past_due' });
+  assert.equal(statuses(seen).at(-1), 'past_due');
+  assert.equal(seen[4].subscription.latest_invoice.next_payment_attempt, null);
+});
+
+test('renewal-fails accepts finalStatus as a single string', async () => {
+  const { seen } = await run('renewal-fails', { finalStatus: 'past_due' }, { dunningEndStatus: 'past_due' });
+  assert.equal(statuses(seen).at(-1), 'past_due');
+});
+
+for (const [options, pattern] of [
+  [{ finalStatus: ['deleted'] }, /finalStatus must be one or more of canceled, unpaid, paused, past_due/],
+  [{ finalStatus: [] }, /finalStatus must be one or more/],
+  [{ retryDays: 0 }, /retryDays must be a whole number of days/],
+  [{ dunningDays: 2.5 }, /dunningDays must be a whole number of days/],
+  [{ retryDays: 10, dunningDays: 7 }, /retryDays \(10\) cannot be more than dunningDays \(7\)/],
+]) {
+  test(`renewal-fails rejects ${JSON.stringify(options)} before calling Stripe`, async () => {
+    const { kit, stripe } = makeKit();
+    await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, ...options }), pattern);
+    assert.equal(stripe.calls.length, 0);
+  });
+}
 
 test('renewal-fails falls back to dunningDays when there is no next_payment_attempt to read', async () => {
   const { seen } = await run('renewal-fails', {}, { hideNextPaymentAttempt: true });
@@ -249,8 +302,9 @@ test('renewal-fails: retrying sees more than one attempt on the renewal invoice'
 });
 
 test('renewal-fails: the retrying check fails when no retry has happened yet', async () => {
-  // The fake retries every 2 days; one day after the renewal there is one attempt.
-  const { kit, stripe } = makeKit();
+  // Without a retry schedule to read, the step jumps retryDays. The fake
+  // retries every 2 days; one day after the renewal there is one attempt.
+  const { kit, stripe } = makeKit({ hideNextPaymentAttempt: true });
   await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, retryDays: 1, statusTimeoutMs: 3000 }), (err) => {
     assert.equal(err.step.name, 'retrying');
     assert.match(err.message, /check failed: .*attempt_count 1/);

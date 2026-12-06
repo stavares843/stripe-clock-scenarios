@@ -8,7 +8,8 @@
 // Billing is derived from the clock's frozen_time on every read: an invoice
 // at subscription creation, one at the trial end, one per 30 day period after
 // that. A charge on pm_card_chargeCustomerFail fails and is retried every
-// RETRY_EVERY until DUNNING has passed, then the subscription ends.
+// RETRY_EVERY (or config.retryEvery) until DUNNING has passed, then the
+// subscription ends.
 
 const DAY = 86400;
 const PERIOD = 30 * DAY;
@@ -36,6 +37,7 @@ function createFakeStripe(config = {}) {
   };
   const readyAfter = config.readyAfter == null ? 2 : config.readyAfter;
   const staleReads = config.staleReads == null ? 1 : config.staleReads;
+  const retryEvery = config.retryEvery || RETRY_EVERY;
   const nextId = (prefix) => `${prefix}_${++state.seq}`;
   // Wall clock time in unix seconds, for `created`. Follows the kit's fake time when given.
   const wallNow = () => Math.floor((config.now ? config.now() : Date.UTC(2026, 0, 1)) / 1000);
@@ -126,7 +128,7 @@ function createFakeStripe(config = {}) {
       };
       invoices.push(invoice);
       if (token === FAILING) {
-        for (let r = b + RETRY_EVERY; r <= b + DUNNING && r <= t; r += RETRY_EVERY) {
+        for (let r = b + retryEvery; r <= b + DUNNING && r <= t; r += retryEvery) {
           const retryToken = tokenAt(customer, r);
           invoice.attempts.push({ at: r, token: retryToken, ok: retryToken !== FAILING });
           if (retryToken !== FAILING) break;
@@ -146,7 +148,7 @@ function createFakeStripe(config = {}) {
     const paid = invoice.amount_due === 0 || invoice.attempts.some((a) => a.ok);
     let nextAttempt = null;
     if (!paid) {
-      const after = invoice.attempts[invoice.attempts.length - 1].at + RETRY_EVERY;
+      const after = invoice.attempts[invoice.attempts.length - 1].at + retryEvery;
       if (after <= invoice.created + DUNNING && after > t) nextAttempt = after;
     }
     return {

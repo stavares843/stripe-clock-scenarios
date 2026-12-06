@@ -210,6 +210,8 @@ export interface Kit {
 
 export function createKit(options: KitOptions): Kit;
 
+export type RenewalEndStatus = 'canceled' | 'unpaid' | 'paused' | 'past_due';
+
 export type ScenarioName = 'trial-converts' | 'trial-canceled' | 'renewal-fails' | 'dispute';
 
 export interface Step {
@@ -260,7 +262,8 @@ export interface ScenarioOptions extends Partial<KitOptions> {
   immediate?: boolean;
   retryDays?: number;
   dunningDays?: number;
-  finalStatus?: string[];
+  /** renewal-fails: one or more of canceled, unpaid, paused, past_due. */
+  finalStatus?: RenewalEndStatus | RenewalEndStatus[];
   evidence?: 'winning_evidence' | 'losing_evidence' | null;
   disputeTimeoutMs?: number;
 }

@@ -88,17 +88,30 @@ Options: `trialDays` (default 7), `immediate` (default `false`).
 ### renewal-fails
 
 Options: `retryDays` (default 5), `dunningDays` (default 21),
-`finalStatus` (default `['canceled', 'unpaid', 'paused']`).
+`finalStatus` (default `['canceled', 'unpaid', 'paused']`). `retryDays` and
+`dunningDays` are whole days, 1 or more, with `retryDays` no more than
+`dunningDays`. `finalStatus` is one or more of `canceled`, `unpaid`, `paused`
+and `past_due` (a single string works too). Anything else is refused before
+any request is made.
 
 | Step | Clock moves to | What happens in Stripe | Expect |
 | --- | --- | --- | --- |
 | `setup` | `T0` | Customer with `pm_card_visa`, subscription with no trial. The first invoice is paid. | `active` |
 | `card-starts-failing` | (no move) | `pm_card_chargeCustomerFail` is attached and made the default. It attaches fine but every charge on it fails. | `active` |
 | `renewal-failed` | renewal plus 2 hours | The renewal invoice is charged and fails: `invoice.payment_failed`. | `past_due` |
-| `retrying` | renewal plus `retryDays` | Stripe has retried per your retry settings. Still failing. | `past_due`, and `latest_invoice.attempt_count` above 1 |
+| `retrying` | the first scheduled retry plus 2 hours (at most renewal plus `dunningDays`) | Stripe has made its first retry, per your retry settings. Still failing. | `past_due`, and `latest_invoice.attempt_count` above 1 |
 | `dunning-ended` | each scheduled retry in turn, at most renewal plus `dunningDays` | Retries are exhausted. What happens now is your account's setting under Billing, "Manage failed payments": cancel the subscription, mark it unpaid, pause it, or leave it past due. | `finalStatus` |
 
-`dunning-ended` does not guess when retries are over. It reads
+Neither step guesses the retry schedule. `retrying` reads the renewal
+invoice's `next_payment_attempt` and jumps to 2 hours after it, so a first
+retry that Smart Retries puts on day 6 or day 9 is still caught. If
+`next_payment_attempt` is `null` (no retry scheduled, for example with
+retries turned off) the step fails and says so; if the first retry is later
+than `dunningDays` after the renewal, it fails and tells you to raise
+`dunningDays`. Only when the invoice carries no `next_payment_attempt` field
+at all does it fall back to a fixed jump of `retryDays` after the renewal.
+
+`dunning-ended` does not guess when retries are over either. It reads
 `latest_invoice.next_payment_attempt`, jumps to 2 hours after that retry, and
 repeats until Stripe sets it to `null`, which means no retry is scheduled. If
 a retry is scheduled later than `dunningDays` after the renewal, the step
@@ -109,7 +122,8 @@ fails and tells you to raise `dunningDays`. If the invoice carries no
 Stripe's Smart Retries default is up to 8 retries within 2 weeks, and the
 window can be configured up to 1 or 2 months. With a window longer than 21
 days, raise `dunningDays`. If your account is set to leave the subscription
-past due, pass `finalStatus: ['past_due']`.
+past due, pass `finalStatus: ['past_due']` (`--final-status past_due` on the
+CLI).
 
 ### dispute
 
@@ -423,8 +437,9 @@ What this package could not confirm from Stripe's docs, so treat with care:
   account's Smart Retries or custom schedule (by default up to 8 retries
   within 2 weeks, configurable up to 1 or 2 months). `renewal-fails` follows
   `next_payment_attempt` rather than assuming a schedule, but it gives up
-  after `dunningDays` (21) and `retrying` expects at least one retry within
-  `retryDays` (5). Check your settings.
+  when a retry is scheduled more than `dunningDays` (21) after the renewal.
+  `retryDays` (5) is only used when the invoice has no
+  `next_payment_attempt` to read. Check your settings.
 - **Dispute timing.** Stripe documents a separate test card for a dispute
   that arrives asynchronously, which implies that `pm_card_createDispute`
   opens its dispute synchronously with the charge. The `dispute-opened` step
