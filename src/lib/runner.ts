@@ -5,7 +5,7 @@ import { scenarios } from './scenarios';
 import { iso, toUnix, maxStepForPrice } from './time';
 import type {
   Kit, KitOptions, ScenarioContext, ScenarioDefinition, ScenarioName, ScenarioOptions, ScenarioResult, Step,
-  Subscription, SweepOptions, SweepResult,
+  StepDefinition, Subscription, SweepOptions, SweepResult,
 } from './types';
 
 export class ScenarioStepError extends Error {
@@ -31,7 +31,7 @@ function resolveScenario(scenario: ScenarioName | ScenarioDefinition): ScenarioD
 }
 
 /** Runs a step's own check on fresh reads until it returns null or the status timeout runs out. */
-async function verifyStep(kit: Kit, ctx: ScenarioContext, def: StepDef, step: Step, first: Subscription, options: ScenarioOptions): Promise<Subscription> {
+async function verifyStep(kit: Kit, ctx: ScenarioContext, def: StepDefinition, step: Step, first: Subscription, options: ScenarioOptions): Promise<Subscription> {
   const id = ctx.subscription!.subscriptionId;
   let problem: string | null = null;
   let latest = first;
@@ -66,8 +66,6 @@ function resolveKit(options: Partial<KitOptions> & { kit?: Kit }): Kit {
   }
   return options.kit;
 }
-
-type StepDef = ReturnType<ScenarioDefinition['steps']>[number];
 
 /**
  * Runs a scenario end to end, then deletes the clock and archives a throwaway price even when a

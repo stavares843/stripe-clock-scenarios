@@ -6,7 +6,9 @@ export interface StripeObject {
   id: string;
   object?: string;
   livemode?: boolean;
-  [key: string]: any;
+  created?: number;
+  metadata?: Record<string, string> | null;
+  [key: string]: unknown;
 }
 
 export interface TestClock extends StripeObject {
@@ -19,13 +21,32 @@ export interface Invoice extends StripeObject {
   status?: string | null;
   billing_reason?: string | null;
   attempt_count?: number;
+  amount_paid?: number;
   next_payment_attempt?: number | null;
+  /** Before API version 2025-03-31. */
+  payment_intent?: string | StripeObject | null;
+}
+
+export interface Charge extends StripeObject {
+  status?: string;
+  disputed?: boolean;
+  payment_intent?: string | StripeObject | null;
+}
+
+export interface InvoicePayment extends StripeObject {
+  payment?: { payment_intent?: string | StripeObject | null } | null;
+}
+
+export interface Price extends StripeObject {
+  recurring?: { interval?: string } | null;
+  product?: string | StripeObject | null;
 }
 
 export interface Subscription extends StripeObject {
   status: string;
   trial_end?: number | null;
   current_period_end?: number;
+  items?: { data: Array<{ current_period_end?: number }> };
   /** Expanded by the runner and by waitForSubscriptionStatus({ expand: ['latest_invoice'] }). */
   latest_invoice?: string | Invoice | null;
 }
@@ -35,8 +56,8 @@ export interface Dispute extends StripeObject {
   charge: string | StripeObject;
 }
 
-/** The stripe-node client, or anything shaped like the parts the kit calls. */
-export type StripeClient = any;
+/** The stripe-node client, or anything shaped like the parts the kit calls (StripeApi). */
+export type StripeClient = unknown;
 
 /** A clock, customer, subscription or price: an id, a Stripe object, or a primitive's result. */
 export type ClockRef = string | { clockId: string } | { id: string };
@@ -121,10 +142,10 @@ export interface SubscribeResult {
 
 export interface PriceInfo {
   priceId: string;
-  productId?: string;
+  productId?: string | null;
   /** True when the kit created the price, so archivePrice will archive it. */
   created: boolean;
-  price: StripeObject;
+  price: Price;
 }
 
 export interface DisputeResult {
@@ -167,7 +188,7 @@ export interface WaitOptions {
 
 export interface Kit {
   /** The Stripe client. Not enumerable, so logging the kit does not print it. */
-  readonly stripe: StripeClient;
+  readonly stripe: StripeApi;
   readonly settings: KitSettings;
   /** Lists test clocks once, which only works in test mode. Runs before the first write. */
   verifyTestMode(): Promise<true>;
@@ -206,7 +227,7 @@ export interface Kit {
     productName?: string;
     idempotencyKey?: string;
   }): Promise<PriceInfo>;
-  archivePrice(priceInfo: PriceInfo | null | undefined): Promise<{ archived: boolean; priceId?: string; productId?: string }>;
+  archivePrice(priceInfo: PriceInfo | null | undefined): Promise<{ archived: boolean; priceId?: string; productId?: string | null }>;
   cleanup(clock: ClockRef, options?: { timeoutMs?: number; intervalMs?: number }): Promise<CleanupResult>;
   sweep(options?: SweepOptions): Promise<SweepResult>;
   findDispute(customer: CustomerRef, options?: WaitOptions): Promise<DisputeResult>;
@@ -240,7 +261,7 @@ export interface OnStepArgs {
   clock: TestClock;
   customer: StripeObject | null;
   subscription: Subscription | null;
-  stripe: StripeClient;
+  stripe: StripeApi;
   ids: ScenarioIds;
   data: Record<string, any>;
   signal?: AbortSignal;
@@ -298,13 +319,7 @@ export interface ScenarioDefinition {
   name: string;
   summary: string;
   defaults: Record<string, unknown>;
-  steps(options: Record<string, any>): Array<{
-    name: string;
-    description: string;
-    expect?: string[];
-    run(ctx: any): Promise<void>;
-    verify?(ctx: any, subscription: Subscription): string | null | Promise<string | null>;
-  }>;
+  steps(options: Record<string, any>): StepDefinition[];
 }
 
 type Params = Record<string, unknown>;
@@ -329,7 +344,7 @@ export interface StripeApi {
       del(id: string): Promise<unknown>;
     };
   };
-  balance: { retrieve(): Promise<StripeObject> };
+  balance: { retrieve(): Promise<{ livemode?: boolean; [key: string]: unknown }> };
   customers: {
     create(params: Params, options?: RequestOptions): Promise<StripeObject>;
     update(id: string, params: Params): Promise<StripeObject>;
@@ -345,20 +360,20 @@ export interface StripeApi {
     update(id: string, params: Params): Promise<Subscription>;
     cancel(id: string): Promise<Subscription>;
   };
-  prices: Listable<StripeObject> & {
-    retrieve(id: string): Promise<StripeObject>;
-    create(params: Params, options?: RequestOptions): Promise<StripeObject>;
+  prices: Listable<Price> & {
+    retrieve(id: string): Promise<Price>;
+    create(params: Params, options?: RequestOptions): Promise<Price>;
     update(id: string, params: Params): Promise<StripeObject>;
   };
   products: Listable<StripeObject> & { update(id: string, params: Params): Promise<StripeObject> };
-  charges: Listable<StripeObject>;
+  charges: Listable<Charge>;
   disputes: Listable<Dispute> & {
     retrieve(id: string): Promise<Dispute>;
     update(id: string, params: Params): Promise<Dispute>;
   };
   invoices: { retrieve(id: string): Promise<Invoice> };
   /** From API version 2025-03-31. */
-  invoicePayments?: Listable<StripeObject>;
+  invoicePayments?: Listable<InvoicePayment>;
 }
 
 /** What a scenario step works with; built by runScenario. */

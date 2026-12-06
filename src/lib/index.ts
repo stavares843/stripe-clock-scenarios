@@ -4,8 +4,8 @@ export { runScenario, sweep, listScenarios, ScenarioStepError } from './runner';
 export { scenarios } from './scenarios';
 export { MINUTE, HOUR, DAY, toUnix } from './time';
 export type {
-  StripeObject, TestClock, Invoice, Subscription, Dispute, StripeClient, ClockRef, CustomerRef, SubscriptionRef, PriceRef,
+  StripeObject, TestClock, Invoice, Charge, InvoicePayment, Price, Subscription, Dispute, StripeClient, StripeApi, ClockRef, CustomerRef, SubscriptionRef, PriceRef,
   TimeInput, PollOptions, KitOptions, KitSettings, ClockResult, AdvanceResult, CustomerResult, PaymentMethodResult,
   SubscribeResult, PriceInfo, DisputeResult, CleanupResult, SweepOptions, SweepResult, WaitOptions, Kit, RenewalEndStatus,
-  ScenarioName, Step, ScenarioIds, OnStepArgs, ScenarioOptions, ScenarioResult, ScenarioDefinition,
+  ScenarioName, Step, ScenarioIds, OnStepArgs, ScenarioOptions, ScenarioResult, ScenarioDefinition, ScenarioContext, StepDefinition,
 } from './types';

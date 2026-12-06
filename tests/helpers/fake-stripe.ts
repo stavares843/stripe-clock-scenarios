@@ -1,6 +1,7 @@
 // In-memory Stripe for the kit's calls: billing is derived from the clock on every read, and every
 // call is recorded so tests can assert order. config switches the shapes and failures it models.
 import { createKit } from '../../dist/lib/kit';
+import type { StripeApi } from '../../dist/lib/types';
 
 export const DAY = 86400;
 const PERIOD = 30 * DAY;
@@ -14,7 +15,14 @@ function stripeError(message?: any, extra?: any) {
   return Object.assign(new Error(message), extra);
 }
 
-export function createFakeStripe(config: Record<string, any> = {}) {
+type FakeStripe = StripeApi & {
+  calls: any[];
+  state: Record<string, any>;
+  _authenticator?: unknown;
+  getApiField?: (key: string) => unknown;
+};
+
+export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
   const calls: any[] = [];
   const state = {
     clocks: new Map(),
@@ -256,10 +264,7 @@ export function createFakeStripe(config: Record<string, any> = {}) {
     }
     return null;
   }
-  // Loose on purpose: a stand-in for an SDK whose types vary by major.
-  const stripe: Record<string, any> = {
-    calls,
-    state,
+  const api = {
     testHelpers: {
       testClocks: {
         async list(params?: any) {
@@ -564,10 +569,14 @@ export function createFakeStripe(config: Record<string, any> = {}) {
       },
       async update(id?: any, params?: any) {
         record('disputes.update', { id, ...params });
+        let updated;
         for (const d of state.disputes.values()) {
-          if (d.id === id) d.status = params.evidence.uncategorized_text === 'winning_evidence' ? 'won' : 'lost';
+          if (d.id === id) {
+            d.status = params.evidence.uncategorized_text === 'winning_evidence' ? 'won' : 'lost';
+            updated = d;
+          }
         }
-        return { id };
+        return { ...updated };
       },
       async retrieve(id?: any) {
         record('disputes.retrieve', id);
@@ -575,25 +584,24 @@ export function createFakeStripe(config: Record<string, any> = {}) {
         throw stripeError('No such dispute');
       },
     },
-  };
-  if (config.legacyInvoiceApi) delete stripe.invoicePayments;
+  } satisfies StripeApi;
   // Like a real client, every call returns to the event loop before it
   // answers, so a loop of calls cannot starve timers (test timeouts included).
-  const yieldFirst = (resource?: any) => {
+  const yieldFirst = (resource: Record<string, unknown>) => {
     for (const [name, value] of Object.entries(resource)) {
       if (typeof value === 'function') {
-        resource[name] = async (...args: any[]) => {
-          await new Promise((r?: any) => setImmediate(r));
+        resource[name] = async (...args: unknown[]) => {
+          await new Promise((r) => setImmediate(r));
           return value(...args);
         };
       } else if (value && typeof value === 'object') {
-        yieldFirst(value);
+        yieldFirst(value as Record<string, unknown>);
       }
     }
   };
-  for (const key of Object.keys(stripe)) {
-    if (key !== 'calls' && key !== 'state') yieldFirst(stripe[key]);
-  }
+  yieldFirst(api);
+  const stripe: FakeStripe = Object.assign(api, { calls, state });
+  if (config.legacyInvoiceApi) delete stripe.invoicePayments;
   // Emulate how stripe-node stores the key, so the client key guard can read it.
   if (config.authenticatorKey) {
     stripe._authenticator = Object.assign(async () => {}, { _apiKey: config.authenticatorKey });

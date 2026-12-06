@@ -167,14 +167,10 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
   const sleep = options.sleep || ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = options.now || Date.now;
 
-  let stripe: StripeApi = options.client;
-  if (!stripe) {
-    const Stripe = loadStripe();
-    stripe = new Stripe(apiKey, {
-      appInfo: { name: 'stripe-clock-scenarios' },
-      ...(options.stripeConfig || {}),
-    });
-  }
+  // The client is only typed as unknown on the way in; the guards above and the probe check it.
+  const stripe: StripeApi = options.client
+    ? (options.client as StripeApi)
+    : new (loadStripe())(apiKey, { appInfo: { name: 'stripe-clock-scenarios' }, ...(options.stripeConfig || {}) });
 
   // options.signal is every wait's default; a method's own signal overrides it, and null turns it off.
   const poll = <T>(check: () => T | Promise<T>, opts?: PollOptions): Promise<NonNullable<T>> =>
@@ -421,7 +417,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
   }
 
   /** Products with prices cannot be deleted, so throwaway ones are archived instead. */
-  async function archivePrice(priceInfo: PriceInfo | null | undefined): Promise<{ archived: boolean; priceId?: string; productId?: string }> {
+  async function archivePrice(priceInfo: PriceInfo | null | undefined): Promise<{ archived: boolean; priceId?: string; productId?: string | null }> {
     if (!priceInfo || !priceInfo.created) return { archived: false };
     await verifyTestMode();
     await stripe.prices.update(priceInfo.priceId, { active: false });
@@ -486,7 +482,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
     const cutoff = Math.floor(now() / 1000) - olderThanSeconds;
     // An unknown age counts as old only when the caller asked to sweep everything.
     const old = (obj: StripeObject): boolean => (typeof obj.created === 'number' ? obj.created <= cutoff : olderThanSeconds === 0);
-    const ours = (obj: StripeObject): boolean => Boolean(obj.metadata) && obj.metadata.created_by === CREATED_BY;
+    const ours = (obj: StripeObject): boolean => obj.metadata?.created_by === CREATED_BY;
 
     const clocks = (await listAll(stripe.testHelpers.testClocks))
       .filter((c) => typeof c.name === 'string' && c.name.startsWith(CLOCK_NAME_PREFIX) && old(c))
@@ -545,9 +541,10 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
     findDispute,
     pollUntil: poll,
     settings,
-  };
+    stripe,
+  } satisfies Kit;
   // Non-enumerable: the client holds the key, and logging the kit must not walk into it.
-  Object.defineProperty(kit, 'stripe', { value: stripe, enumerable: false, writable: false });
+  Object.defineProperty(kit, 'stripe', { enumerable: false, writable: false });
   KITS.add(kit);
-  return kit as Kit;
+  return kit;
 }
