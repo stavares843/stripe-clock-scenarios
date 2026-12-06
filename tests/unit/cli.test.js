@@ -222,3 +222,97 @@ test('runScenario stops waiting on onStep when the signal fires, then cleans up'
   assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
   assert.ok(!stripe.calls.some((c) => c.name === 'testClocks.advance'));
 });
+
+const { PassThrough, Readable } = require('node:stream');
+
+function ttyInput() {
+  const input = new PassThrough();
+  input.isTTY = true;
+  return input;
+}
+
+test('--pause waits for Enter after each step', async () => {
+  const { kit, stripe } = makeKit();
+  const stdin = ttyInput();
+  let prompts = 0;
+  const out = {
+    text: '',
+    write(s) {
+      this.text += s;
+      if (s.includes('Press Enter')) {
+        prompts += 1;
+        // the clock has not moved past the step being inspected
+        setImmediate(() => stdin.write('\n'));
+      }
+    },
+  };
+  const code = await main(['run', 'trial-converts', '--pause', '--start', '2026-01-01T00:00:00Z'], {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: out,
+    stderr: sink(),
+    stdin,
+    kit,
+  });
+  assert.equal(code, 0);
+  assert.equal(prompts, 4);
+  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+});
+
+test('--pause with input that closes stops the run, cleans up and exits 1', async () => {
+  const { kit, stripe } = makeKit();
+  const stdin = Readable.from([]);
+  stdin.isTTY = true;
+  const err = sink();
+  const code = await main(['run', 'trial-converts', '--pause', '--start', '2026-01-01T00:00:00Z'], {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: sink(),
+    stderr: err,
+    stdin,
+    kit,
+  });
+  assert.equal(code, 1);
+  assert.match(err.text, /Input closed/);
+  const names = stripe.calls.map((c) => c.name);
+  assert.ok(names.includes('testClocks.del'));
+  assert.ok(names.includes('prices.update'));
+  assert.equal(names.filter((n) => n === 'testClocks.advance').length, 0);
+});
+
+test('--pause is refused with exit 2 when stdin is not a terminal', async () => {
+  let called = false;
+  const stdin = new PassThrough();
+  const err = sink();
+  const code = await main(['run', 'trial-converts', '--pause'], {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: sink(),
+    stderr: err,
+    stdin,
+    runScenario: async () => {
+      called = true;
+    },
+  });
+  assert.equal(code, 2);
+  assert.equal(called, false);
+  assert.match(err.text, /interactive terminal/);
+});
+
+test('Ctrl+C while paused aborts the run and exits 130', async () => {
+  const { kit, stripe } = makeKit();
+  const stdin = ttyInput();
+  const proc = new EventEmitter();
+  const out = {
+    write(s) {
+      if (s.includes('Press Enter')) setImmediate(() => proc.emit('SIGINT'));
+    },
+  };
+  const code = await main(['run', 'trial-converts', '--pause', '--start', '2026-01-01T00:00:00Z'], {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: out,
+    stderr: sink(),
+    stdin,
+    kit,
+    process: proc,
+  });
+  assert.equal(code, 130);
+  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+});

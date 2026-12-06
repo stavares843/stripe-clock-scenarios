@@ -230,7 +230,7 @@ npx stripe-clock-scenarios sweep
 | `--evidence <value>` | `dispute`: `winning_evidence` or `losing_evidence`. |
 | `--start <iso date>` | Start time for the clock. |
 | `--timeout <seconds>` | Max wait for each clock advance (default 120). |
-| `--pause` | Wait for Enter after each step, so you can click around your app at each point in time. |
+| `--pause` | Wait for Enter after each step, so you can click around your app at each point in time. Needs a terminal on stdin (refused with exit code 2 otherwise). If the input closes while waiting (Ctrl+D), the run stops, cleans up and exits 1. |
 | `--keep` | Do not delete the clock at the end. |
 | `--json` | Print the result as JSON. |
 
