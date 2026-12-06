@@ -3,6 +3,8 @@
 Run ready-made Stripe billing scenarios on Stripe Test Clocks, and check your
 app after every time jump.
 
+![Terminal animation of stripe-clock-scenarios running](https://raw.githubusercontent.com/stavares843/stripe-clock-scenarios/main/docs/stripe-clock-scenarios.gif)
+
 A trial that ends in 14 days, a renewal that fails next month, a dunning
 period that runs out three weeks later: these are the billing paths that break
 in production, and they are the hardest to test because they take real days.
