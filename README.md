@@ -129,7 +129,11 @@ least two.
 renewal invoice's `next_payment_attempt`, jumps to 2 hours after that retry, and
 repeats until Stripe sets it to `null`, which means no retry is scheduled. If
 a retry is scheduled later than `dunningDays` after the renewal, the step
-fails and tells you to raise `dunningDays`. If the invoice carries no
+fails and tells you to raise `dunningDays`. If `next_payment_attempt` is not
+after the clock (Stripe still reports the retry it has just run), both
+`retrying` and `dunning-ended` read the invoice again for up to
+`statusTimeoutMs`, then fail with an error that says so, rather than jump to a
+time the clock has already passed. If the invoice carries no
 `next_payment_attempt` at all, it jumps straight to renewal plus
 `dunningDays`.
 

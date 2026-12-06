@@ -583,6 +583,23 @@ function createFakeStripe(config = {}) {
     },
   };
   if (config.legacyInvoiceApi) delete stripe.invoicePayments;
+  // Like a real client, every call returns to the event loop before it
+  // answers, so a loop of calls cannot starve timers (test timeouts included).
+  const yieldFirst = (resource) => {
+    for (const [name, value] of Object.entries(resource)) {
+      if (typeof value === 'function') {
+        resource[name] = async (...args) => {
+          await new Promise((r) => setImmediate(r));
+          return value(...args);
+        };
+      } else if (value && typeof value === 'object') {
+        yieldFirst(value);
+      }
+    }
+  };
+  for (const key of Object.keys(stripe)) {
+    if (key !== 'calls' && key !== 'state') yieldFirst(stripe[key]);
+  }
   // Emulate how stripe-node stores the key, so the client key guard can read it.
   if (config.authenticatorKey) {
     stripe._authenticator = Object.assign(async () => {}, { _apiKey: config.authenticatorKey });
@@ -600,6 +617,7 @@ function fakeTime(start = Date.UTC(2026, 0, 1)) {
     now: () => t,
     sleep: async (ms) => {
       t += ms;
+      await new Promise((r) => setImmediate(r));
     },
   };
 }

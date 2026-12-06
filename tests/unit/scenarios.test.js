@@ -419,6 +419,62 @@ test('renewal-fails: retryingStatus sets what renewal-failed and retrying expect
   });
 });
 
+test('renewal-fails: a next_payment_attempt that stays at or before the clock stops dunning with a clear error', { timeout: 10000 }, async () => {
+  // After the jump to the 4 day retry, Stripe keeps reporting that retry.
+  const renewal = T0 + 30 * DAY;
+  const stuck = (computed, { invoice, t }) => (invoice.created === renewal && t >= renewal + 4 * DAY ? renewal + 4 * DAY : computed);
+  const { kit, stripe } = makeKit({ nextPaymentAttempt: stuck });
+  await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, statusTimeoutMs: 5000 }), (err) => {
+    assert.equal(err.step.name, 'dunning-ended');
+    assert.match(err.message, /still has next_payment_attempt 2026-02-04T00:00:00\.000Z, not after the clock's 2026-02-04T02:00:00\.000Z/);
+    assert.match(err.message, /would not move the clock/);
+    return true;
+  });
+  const advances = stripe.calls.filter((c) => c.name === 'testClocks.advance').map((c) => c.args.frozen_time);
+  assert.deepEqual(advances, [renewal + 2 * HOUR, renewal + 2 * DAY + 2 * HOUR, renewal + 4 * DAY + 2 * HOUR]);
+  // it polled for a while rather than giving up on the first read
+  assert.ok(stripe.calls.filter((c) => c.name === 'invoices.retrieve').length > 3);
+  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+});
+
+test('renewal-fails: a stale next_payment_attempt that catches up is waited for', async () => {
+  const renewal = T0 + 30 * DAY;
+  let staleReads = 3;
+  const lagging = (computed, { invoice, t }) => {
+    if (invoice.created === renewal && t === renewal + 4 * DAY + 2 * HOUR && staleReads > 0) {
+      staleReads -= 1;
+      return renewal + 4 * DAY;
+    }
+    return computed;
+  };
+  const { seen, stripe } = await run('renewal-fails', {}, { nextPaymentAttempt: lagging });
+  assert.equal(staleReads, 0);
+  assert.equal(seen.at(-1).data.retriesEndedAt, renewal + 14 * DAY + 2 * HOUR);
+  const advances = stripe.calls.filter((c) => c.name === 'testClocks.advance').map((c) => c.args.frozen_time);
+  assert.deepEqual(advances, [renewal + 2 * HOUR, ...[2, 4, 6, 8, 10, 12, 14].map((d) => renewal + d * DAY + 2 * HOUR)]);
+});
+
+test('renewal-fails: retrying also stops when next_payment_attempt is not after the clock', async () => {
+  const renewal = T0 + 30 * DAY;
+  const { kit } = makeKit({ nextPaymentAttempt: (computed, { invoice }) => (invoice.created === renewal ? renewal : computed) });
+  await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, statusTimeoutMs: 3000 }), (err) => {
+    assert.equal(err.step.name, 'retrying');
+    assert.match(err.message, /would not move the clock/);
+    return true;
+  });
+});
+
+test('the fake yields to the event loop, so a timer can fire during a loop of calls', async () => {
+  const { kit, stripe } = makeKit();
+  const clock = await kit.createClock(T0);
+  let fired = false;
+  setTimeout(() => {
+    fired = true;
+  }, 1);
+  for (let i = 0; i < 100000 && !fired; i += 1) await stripe.testHelpers.testClocks.retrieve(clock.clockId);
+  assert.equal(fired, true);
+});
+
 test('trial-canceled: the check fails when the customer was charged', async () => {
   for (const immediate of [false, true]) {
     const { kit } = makeKit({ trialInvoiceAmount: 900 });
