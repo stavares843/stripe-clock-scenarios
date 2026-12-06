@@ -175,3 +175,18 @@ test('runScenario probes an injected kit before any write', async () => {
   await assert.rejects(runScenario('trial-converts', { kit }), TestModeRequiredError);
   assert.deepEqual(stripe.calls.map((c) => c.name), ['testClocks.list']);
 });
+
+test('the kit never prints the key when logged or serialized', () => {
+  const util = require('node:util');
+  const Stripe = require('stripe');
+  const secret = 'sk_test_DoNotPrintThisValue123';
+  for (const client of [undefined, new Stripe(secret), createFakeStripe({ authenticatorKey: secret })]) {
+    const kit = createKit({ apiKey: secret, client });
+    assert.ok(kit.stripe, 'the client is still reachable as kit.stripe');
+    assert.equal(kit.settings.apiKey, undefined);
+    assert.equal(kit.settings.client, undefined);
+    for (const text of [JSON.stringify(kit), util.inspect(kit), util.inspect(kit, { depth: 10 }), util.inspect(kit.settings)]) {
+      assert.doesNotMatch(text, /DoNotPrintThisValue123/);
+    }
+  }
+});
