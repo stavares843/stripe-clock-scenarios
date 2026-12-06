@@ -41,7 +41,9 @@ checks.
 npm install --save-dev stripe-clock-scenarios stripe
 ```
 
-`stripe` (the official Node SDK) is a peer dependency. Node 18.18 or newer.
+`stripe` (the official Node SDK, versions 14 to 23) is a peer dependency.
+Node 20 or newer, which is also what current `stripe` versions need. Type
+definitions are included (`lib/index.d.ts`).
 
 ## Scenarios
 

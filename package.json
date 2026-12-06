@@ -3,6 +3,14 @@
   "version": "0.1.0",
   "description": "Run ready-made Stripe billing scenarios (trial ends, renewal fails, dispute) on Stripe Test Clocks and check your app after every time jump",
   "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "bin": {
     "stripe-clock-scenarios": "bin/stripe-clock-scenarios.js"
   },
@@ -29,14 +37,14 @@
     "url": "git+https://github.com/stavares843/stripe-clock-scenarios.git"
   },
   "engines": {
-    "node": ">=18.18"
+    "node": ">=20"
   },
   "scripts": {
     "test": "node --test tests/unit/*.test.js",
     "test:integration": "node --test tests/integration/*.test.js"
   },
   "peerDependencies": {
-    "stripe": ">=14.0.0"
+    "stripe": ">=14.0.0 <24"
   },
   "devDependencies": {
     "stripe": "^23.2.0"
