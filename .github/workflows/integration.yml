@@ -59,4 +59,4 @@ jobs:
       - run: npm run test:integration
       - name: Sweep anything a failed or cancelled run left behind
         if: always() && steps.key.outcome == 'success'
-        run: node bin/stripe-clock-scenarios.js sweep
+        run: node bin/stripe-clock-scenarios.js sweep --older-than 30

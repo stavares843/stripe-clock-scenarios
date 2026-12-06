@@ -147,7 +147,10 @@ export interface CleanupResult {
 }
 
 export interface SweepOptions {
-  /** Leave anything created more recently than this alone. Default 0. */
+  /**
+   * Leave anything created more recently than this alone. Default 3600, so a
+   * run in progress elsewhere keeps its clock. 0 sweeps everything tagged.
+   */
   olderThanSeconds?: number;
   /** List only. */
   dryRun?: boolean;

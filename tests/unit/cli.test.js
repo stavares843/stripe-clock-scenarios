@@ -86,7 +86,7 @@ test('sweep removes leftovers from earlier runs and reports them', async () => {
   const { kit, stripe } = makeKit();
   const left = await runScenario('trial-converts', { kit, startTime: Date.UTC(2026, 0, 1) / 1000, keep: true });
   const out = sink();
-  const code = await main(['sweep'], { env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' }, stdout: out, stderr: sink(), kit });
+  const code = await main(['sweep', '--older-than', '0'], { env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' }, stdout: out, stderr: sink(), kit });
   assert.equal(code, 0);
   assert.match(out.text, new RegExp(`Did delete 1 test clock\\(s\\): ${left.ids.clockId}`));
   assert.match(out.text, /Did archive 1 price/);
@@ -110,6 +110,38 @@ test('sweep --dry-run --json --older-than passes options and prints JSON', async
   assert.equal(got.dryRun, true);
   assert.equal(got.apiKey, 'sk_test_x');
   assert.deepEqual(JSON.parse(out.text).clocks, ['clock_1']);
+});
+
+test('sweep defaults to --older-than 60, and --older-than 0 sweeps everything', async () => {
+  const seen = [];
+  const io = {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: sink(),
+    stderr: sink(),
+    sweep: async (options) => {
+      seen.push(options.olderThanSeconds);
+      return { dryRun: false, clocks: [], prices: [], products: [], errors: [] };
+    },
+  };
+  assert.equal(await main(['sweep'], io), 0);
+  assert.equal(await main(['sweep', '--older-than', '0'], io), 0);
+  assert.deepEqual(seen, [3600, 0]);
+});
+
+test('sweep with no --older-than leaves a run that just started alone', async () => {
+  const { runScenario } = require('../../lib/runner');
+  const { kit, stripe } = makeKit();
+  const running = await runScenario('trial-converts', { kit, startTime: Date.UTC(2026, 0, 1) / 1000, keep: true });
+  const out = sink();
+  assert.equal(await main(['sweep'], { env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' }, stdout: out, stderr: sink(), kit }), 0);
+  assert.match(out.text, /Did delete 0 test clock/);
+  assert.ok(!stripe.state.clocks.get(running.ids.clockId).deleted);
+});
+
+test('the sweep help text gives the default and the way to sweep everything', () => {
+  const { USAGE } = require('../../lib/cli');
+  assert.match(USAGE, /\(default 60\)/);
+  assert.match(USAGE, /--older-than 0 sweeps everything/);
 });
 
 test('sweep exits 1 when something could not be removed, and 2 on a bad --older-than', async () => {

@@ -293,7 +293,10 @@ with code 2 and the usage text, before anything is sent to Stripe.
 
 Ctrl+C (SIGINT) or SIGTERM stops the run at its next wait, deletes the clock,
 archives a throwaway price, and exits with code 130. A second Ctrl+C exits at
-once; run `stripe-clock-scenarios sweep` afterwards to remove what was left.
+once; run `stripe-clock-scenarios sweep --older-than 0` afterwards to remove
+what was left. The plain `sweep` skips anything younger than an hour, which
+would include this run; `--older-than 0` also removes any other run in
+progress, so only use it when nothing else is running.
 
 The CLI reads the key only from the `STRIPE_TEST_SECRET_KEY` environment
 variable; there is no flag for it. Typing `export STRIPE_TEST_SECRET_KEY=sk_test_...`
@@ -402,7 +405,8 @@ without the tag is touched.
 
 ```sh
 npx stripe-clock-scenarios sweep --dry-run       # list only
-npx stripe-clock-scenarios sweep --older-than 60 # skip anything newer than an hour
+npx stripe-clock-scenarios sweep --older-than 30 # skip anything newer than 30 minutes
+npx stripe-clock-scenarios sweep --older-than 0  # everything tagged, runs in progress too
 ```
 
 ```js
@@ -416,7 +420,10 @@ const { clocks, prices, products, errors } = await sweep({
 
 `olderThanSeconds` (`--older-than` in minutes on the CLI) leaves recent
 objects alone, so a sweep does not delete the clock of a run that is still
-going in another job. It defaults to 0. A sweep that could not remove
+going in another job. It defaults to 3600 seconds (60 minutes on the CLI).
+Pass 0 to sweep everything tagged, including a run that is still in
+progress; only do that when you know nothing else is running. An object
+that carries no creation time is only swept with 0. A sweep that could not remove
 something reports it in `errors` (exit code 1 on the CLI) and carries on
 with the rest.
 
