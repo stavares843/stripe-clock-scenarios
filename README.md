@@ -49,7 +49,7 @@ npm install --save-dev stripe-clock-scenarios stripe
 | --- | --- |
 | `trial-converts` | A trial with a working card ends, the first invoice is paid, and the subscription renews once. |
 | `trial-canceled` | The customer cancels during the trial. By default the cancel takes effect at trial end, and nothing is charged. |
-| `renewal-fails` | A paying customer's card starts failing. The renewal goes `past_due`, Stripe retries, and the subscription ends `canceled` or `unpaid` when dunning runs out. |
+| `renewal-fails` | A paying customer's card starts failing. The renewal goes `past_due`, Stripe retries, and the subscription ends `canceled`, `unpaid` or `paused` when dunning runs out. |
 | `dispute` | The first charge succeeds and is then disputed as fraudulent. Optionally submits test evidence to close it as won or lost. |
 
 Each scenario is a list of steps. After every step the runner waits for the
@@ -86,7 +86,7 @@ Options: `trialDays` (default 7), `immediate` (default `false`).
 ### renewal-fails
 
 Options: `retryDays` (default 5), `dunningDays` (default 21),
-`finalStatus` (default `['canceled', 'unpaid']`).
+`finalStatus` (default `['canceled', 'unpaid', 'paused']`).
 
 | Step | Clock moves to | What happens in Stripe | Expect |
 | --- | --- | --- | --- |
@@ -94,11 +94,20 @@ Options: `retryDays` (default 5), `dunningDays` (default 21),
 | `card-starts-failing` | (no move) | `pm_card_chargeCustomerFail` is attached and made the default. It attaches fine but every charge on it fails. | `active` |
 | `renewal-failed` | renewal plus 2 hours | The renewal invoice is charged and fails: `invoice.payment_failed`. | `past_due` |
 | `retrying` | renewal plus `retryDays` | Stripe has retried per your retry settings. Still failing. | `past_due`, and `latest_invoice.attempt_count` above 1 |
-| `dunning-ended` | renewal plus `dunningDays` | Retries are exhausted. What happens now is your account's setting under Billing, "Manage failed payments": cancel, mark unpaid, or leave past due. | `finalStatus` |
+| `dunning-ended` | each scheduled retry in turn, at most renewal plus `dunningDays` | Retries are exhausted. What happens now is your account's setting under Billing, "Manage failed payments": cancel the subscription, mark it unpaid, pause it, or leave it past due. | `finalStatus` |
 
-If your account is set to leave the subscription past due, pass
-`finalStatus: ['past_due']`. If your retry schedule runs longer than 21 days,
-raise `dunningDays`.
+`dunning-ended` does not guess when retries are over. It reads
+`latest_invoice.next_payment_attempt`, jumps to 2 hours after that retry, and
+repeats until Stripe sets it to `null`, which means no retry is scheduled. If
+a retry is scheduled later than `dunningDays` after the renewal, the step
+fails and tells you to raise `dunningDays`. If the invoice carries no
+`next_payment_attempt` at all, it jumps straight to renewal plus
+`dunningDays`.
+
+Stripe's Smart Retries default is up to 8 retries within 2 weeks, and the
+window can be configured up to 1 or 2 months. With a window longer than 21
+days, raise `dunningDays`. If your account is set to leave the subscription
+past due, pass `finalStatus: ['past_due']`.
 
 ### dispute
 
@@ -390,9 +399,12 @@ at the time of writing:
 
 What this package could not confirm from Stripe's docs, so treat with care:
 
-- **Retry schedule.** How many retries happen and over how many days depends
-  on your account's Smart Retries or custom schedule. `renewal-fails` assumes
-  retries are over within 21 days (`dunningDays`). Check your settings.
+- **Retry schedule.** How many retries happen and when depends on your
+  account's Smart Retries or custom schedule (by default up to 8 retries
+  within 2 weeks, configurable up to 1 or 2 months). `renewal-fails` follows
+  `next_payment_attempt` rather than assuming a schedule, but it gives up
+  after `dunningDays` (21) and `retrying` expects at least one retry within
+  `retryDays` (5). Check your settings.
 - **Dispute timing.** Stripe's docs say `pm_card_createDispute` produces a
   successful charge that is then disputed, without saying whether the
   dispute follows wall time or clock time. The `dispute-opened` step polls

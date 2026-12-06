@@ -74,7 +74,43 @@ test('renewal-fails goes active, past_due, past_due, canceled', async () => {
   // the card swap happens without moving the clock
   assert.equal(seen[1].step.frozenTime, T0);
   assert.equal(seen[2].step.frozenTime, T0 + 30 * DAY + 2 * HOUR);
+  // the fake retries every 2 days for 14 days; the step stops 2 hours after the last one
+  assert.equal(seen[4].step.frozenTime, T0 + 44 * DAY + 2 * HOUR);
+  assert.equal(seen[4].subscription.latest_invoice.next_payment_attempt, null);
+  assert.equal(seen[4].data.retriesEndedAt, T0 + 44 * DAY + 2 * HOUR);
+});
+
+test('renewal-fails follows next_payment_attempt one retry at a time', async () => {
+  const { stripe } = await run('renewal-fails');
+  const targets = stripe.calls.filter((c) => c.name === 'testClocks.advance').map((c) => c.args.frozen_time);
+  const renewal = T0 + 30 * DAY;
+  assert.deepEqual(targets, [
+    renewal + 2 * HOUR,
+    renewal + 5 * DAY,
+    // retries the fake schedules at 6, 8, 10, 12 and 14 days
+    ...[6, 8, 10, 12, 14].map((d) => renewal + d * DAY + 2 * HOUR),
+  ]);
+});
+
+test('renewal-fails falls back to dunningDays when there is no next_payment_attempt to read', async () => {
+  const { seen } = await run('renewal-fails', {}, { hideNextPaymentAttempt: true });
   assert.equal(seen[4].step.frozenTime, T0 + 51 * DAY);
+  assert.equal(seen[4].subscription.status, 'canceled');
+});
+
+test('renewal-fails stops with a clear error when retries run past dunningDays', async () => {
+  const { kit, stripe } = makeKit();
+  await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, dunningDays: 10 }), (err) => {
+    assert.equal(err.step.name, 'dunning-ended');
+    assert.match(err.message, /later than dunningDays \(10\)/);
+    return true;
+  });
+  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+});
+
+test('renewal-fails accepts paused as the end of dunning', async () => {
+  const { seen } = await run('renewal-fails', {}, { dunningEndStatus: 'paused' });
+  assert.equal(statuses(seen).at(-1), 'paused');
 });
 
 test('renewal-fails accepts unpaid as the end of dunning', async () => {

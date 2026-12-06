@@ -160,7 +160,7 @@ function createFakeStripe(config = {}) {
       amount_due: invoice.amount_due,
       status: paid ? 'paid' : 'open',
       attempt_count: invoice.attempts.length,
-      next_payment_attempt: nextAttempt,
+      ...(config.hideNextPaymentAttempt ? {} : { next_payment_attempt: nextAttempt }),
     };
   }
 
