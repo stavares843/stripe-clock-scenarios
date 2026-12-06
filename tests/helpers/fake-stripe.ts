@@ -1,9 +1,10 @@
 // In-memory Stripe for the kit's calls: billing is derived from the clock on every read, and every
 // call is recorded so tests can assert order. config switches the shapes and failures it models.
 import { createKit } from '../../dist/lib/kit';
+import { DAY } from '../../dist/lib/time';
 import type { StripeApi } from '../../dist/lib/types';
 
-export const DAY = 86400;
+export { DAY };
 const PERIOD = 30 * DAY;
 const DUNNING = 14 * DAY;
 const RETRY_EVERY = 2 * DAY;
@@ -14,6 +15,8 @@ const DISPUTING = 'pm_card_createDispute';
 function stripeError(message?: any, extra?: any) {
   return Object.assign(new Error(message), extra);
 }
+
+const notFound = (what: string) => stripeError(`No such ${what}`, { code: 'resource_missing', statusCode: 404 });
 
 type FakeStripe = StripeApi & {
   calls: any[];
@@ -49,6 +52,28 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
     const limit = params.limit || 10;
     const data = items.slice(start, start + limit);
     return { object: 'list', data, has_more: start + limit < items.length };
+  }
+
+  /** list and update for prices and products, which the kit treats alike. */
+  function catalog(kind: string, items: Map<any, any>) {
+    return {
+      async update(id?: any, params?: any) {
+        record(`${kind}.update`, { id, ...params });
+        const item = items.get(id);
+        if (item) Object.assign(item, params);
+        return { id, ...params };
+      },
+      async list(params?: any) {
+        record(`${kind}.list`, params);
+        const all = [...items.values()].filter((p?: any) => params.active == null || p.active === params.active);
+        return paginate(all.map((p?: any) => ({ ...p })), params);
+      },
+    };
+  }
+
+  function disputeById(id: string) {
+    for (const d of state.disputes.values()) if (d.id === id) return d;
+    throw notFound('dispute');
   }
 
   function record(name?: any, args?: any, options?: any) {
@@ -296,7 +321,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
         async retrieve(id?: any) {
           record('testClocks.retrieve', id);
           const clock = state.clocks.get(id);
-          if (!clock || clock.deleted) throw stripeError('No such test clock', { code: 'resource_missing', statusCode: 404 });
+          if (!clock || clock.deleted) throw notFound('test clock');
           if (clock.status === 'advancing') {
             // Right after an advance call a read can still show the old,
             // ready clock. The kit must not take that as the advance being done.
@@ -338,7 +363,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
         async del(id?: any) {
           record('testClocks.del', id);
           const clock = state.clocks.get(id);
-          if (!clock || clock.deleted) throw stripeError('No such test clock', { code: 'resource_missing', statusCode: 404 });
+          if (!clock || clock.deleted) throw notFound('test clock');
           if (clock.status === 'advancing' && config.allowDeleteWhileAdvancing !== true) {
             throw stripeError('This test clock is advancing and cannot be deleted yet.', { statusCode: 400 });
           }
@@ -475,34 +500,12 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
       async retrieve(id?: any) {
         record('prices.retrieve', id);
         const price = state.prices.get(id) || (config.prices && config.prices[id]);
-        if (!price) throw stripeError('No such price', { code: 'resource_missing', statusCode: 404 });
+        if (!price) throw notFound('price');
         return { ...price };
       },
-      async update(id?: any, params?: any) {
-        record('prices.update', { id, ...params });
-        const price = state.prices.get(id);
-        if (price) Object.assign(price, params);
-        return { id, ...params };
-      },
-      async list(params?: any) {
-        record('prices.list', params);
-        const all = [...state.prices.values()].filter((p?: any) => params.active == null || p.active === params.active);
-        return paginate(all.map((p?: any) => ({ ...p })), params);
-      },
+      ...catalog('prices', state.prices),
     },
-    products: {
-      async update(id?: any, params?: any) {
-        record('products.update', { id, ...params });
-        const product = state.products.get(id);
-        if (product) Object.assign(product, params);
-        return { id, ...params };
-      },
-      async list(params?: any) {
-        record('products.list', params);
-        const all = [...state.products.values()].filter((p?: any) => params.active == null || p.active === params.active);
-        return paginate(all.map((p?: any) => ({ ...p })), params);
-      },
-    },
+    products: catalog('products', state.products),
     charges: {
       async list(params?: any) {
         record('charges.list', params);
@@ -525,14 +528,14 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
           }
           data.push({ ...visible, disputed: state.disputes.has(charge.id) });
         }
-        return { object: 'list', data: data.slice(0, params.limit || 10), has_more: data.length > (params.limit || 10) };
+        return paginate(data, params);
       },
     },
     invoices: {
       async retrieve(id?: any) {
         record('invoices.retrieve', id);
         const found = findInvoice(id);
-        if (!found) throw stripeError('No such invoice', { code: 'resource_missing', statusCode: 404 });
+        if (!found) throw notFound('invoice');
         return invoiceView(found.sub, found.invoice, found.t);
       },
     },
@@ -569,19 +572,13 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
       },
       async update(id?: any, params?: any) {
         record('disputes.update', { id, ...params });
-        let updated;
-        for (const d of state.disputes.values()) {
-          if (d.id === id) {
-            d.status = params.evidence.uncategorized_text === 'winning_evidence' ? 'won' : 'lost';
-            updated = d;
-          }
-        }
-        return { ...updated };
+        const d = disputeById(id);
+        d.status = params.evidence.uncategorized_text === 'winning_evidence' ? 'won' : 'lost';
+        return { ...d };
       },
       async retrieve(id?: any) {
         record('disputes.retrieve', id);
-        for (const d of state.disputes.values()) if (d.id === id) return { ...d };
-        throw stripeError('No such dispute');
+        return { ...disputeById(id) };
       },
     },
   } satisfies StripeApi;

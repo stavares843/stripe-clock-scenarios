@@ -1,7 +1,7 @@
 import { parseArgs } from 'node:util';
 import readline = require('node:readline');
 import { runScenario, sweep, listScenarios } from './runner';
-import { DEFAULT_SWEEP_AGE_SECONDS, definedOnly } from './kit';
+import { abortError, DEFAULT_SWEEP_AGE_SECONDS, definedOnly, raceAbort } from './kit';
 import { assertTestModeKey } from './guard';
 import { scenarios } from './scenarios';
 import type { Kit, ScenarioOptions, ScenarioResult, SweepResult } from './types';
@@ -60,30 +60,18 @@ export function waitForEnter(
   output: unknown,
   { signal, onInterrupt }: { signal?: AbortSignal; onInterrupt?: () => void } = {},
 ): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    if (signal && signal.aborted) {
-      reject(signal.reason instanceof Error ? signal.reason : new Error('Interrupted'));
-      return;
-    }
-    const rl = readline.createInterface({ input, output });
-    let settled = false;
-    const finish = (fn: (value?: any) => void, value?: unknown) => {
-      if (settled) return;
-      settled = true;
-      if (signal) signal.removeEventListener('abort', onAbort);
-      fn(value);
-      rl.close();
-    };
-    const onAbort = () => finish(reject, signal!.reason instanceof Error ? signal!.reason : new Error('Interrupted'));
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  if (signal && signal.aborted) return Promise.reject(abortError(signal));
+  const rl = readline.createInterface({ input, output });
+  const answered = new Promise<void>((resolve, reject) => {
     // In a terminal readline takes Ctrl+C instead of the process; hand it to the same handler.
     rl.on('SIGINT', () => {
       if (onInterrupt) onInterrupt();
-      else finish(reject, new Error('Interrupted'));
+      else reject(new Error('Interrupted'));
     });
-    rl.on('close', () => finish(reject, new Error('Input closed while waiting for Enter (--pause)')));
-    rl.question('  Press Enter to continue... ', () => finish(resolve));
+    rl.on('close', () => reject(new Error('Input closed while waiting for Enter (--pause)')));
+    rl.question('  Press Enter to continue... ', () => resolve());
   });
+  return raceAbort(answered, signal).finally(() => rl.close());
 }
 
 // The flag for each scenario option, so a scenario's own error names what the user typed.

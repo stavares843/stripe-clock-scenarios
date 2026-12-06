@@ -29,6 +29,8 @@ export class ClockFailedError extends Error {
   }
 }
 
+const realSleep = (ms: number): Promise<void> => new Promise<void>((r) => setTimeout(r, ms));
+
 function loadStripe(): new (key: string, config: Record<string, unknown>) => StripeApi {
   let mod: any;
   try {
@@ -39,6 +41,13 @@ function loadStripe(): new (key: string, config: Record<string, unknown>) => Str
     );
   }
   return typeof mod === 'function' ? mod : mod.default || mod.Stripe;
+}
+
+/** The id of an expanded object or of a bare id string; null for anything else. */
+export function idOrNull(value: unknown): string | null {
+  if (typeof value === 'string') return value;
+  const id = value && (value as { id?: unknown }).id;
+  return typeof id === 'string' ? id : null;
 }
 
 /** Accepts an id string, a primitive's return value ({ clockId }), or a Stripe object ({ id }). */
@@ -85,7 +94,7 @@ export const DEFAULT_SWEEP_AGE_SECONDS = 3600;
 const POLL_DEFAULTS = { timeoutMs: 30000, intervalMs: 1000 };
 
 /** The error a poll or a scenario stops with once its AbortSignal fires. */
-function abortError(signal: AbortSignal | null | undefined): Error {
+export function abortError(signal: AbortSignal | null | undefined): Error {
   const reason = signal && signal.reason;
   if (reason instanceof Error) return reason;
   const err = new Error(reason !== undefined ? String(reason) : 'The operation was aborted');
@@ -130,7 +139,7 @@ export async function pollUntil<T>(check: () => T | Promise<T>, options: PollOpt
   const { timeoutMs, intervalMs, sleep, now, describe, signal }: PollOptions & typeof POLL_DEFAULTS = { ...POLL_DEFAULTS, ...definedOnly(options) };
   assertPositiveMs(timeoutMs, 'timeoutMs');
   assertPositiveMs(intervalMs, 'intervalMs');
-  const wait = sleep || ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const wait = sleep || realSleep;
   const clock = now || Date.now;
   const start = clock();
   for (;;) {
@@ -154,6 +163,18 @@ export async function onTimeout<T>(promise: Promise<T>, makeError: (err: Timeout
   }
 }
 
+/** Runs a test mode probe; its failure becomes a TestModeRequiredError with the original as cause. */
+async function refuse<T>(fn: () => Promise<T>, message: string): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    const reason = err && (err as { message?: unknown }).message;
+    const refusal = new TestModeRequiredError(`${message} (${String(reason)})`);
+    refusal.cause = err;
+    throw refusal;
+  }
+}
+
 // So runScenario can tell a real kit from a look-alike that would skip the guards.
 const KITS = new WeakSet<object>();
 
@@ -174,7 +195,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
     if (options[name] !== undefined) settings[name] = options[name] as number;
     assertPositiveMs(settings[name], name);
   }
-  const sleep = options.sleep || ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const sleep = options.sleep || realSleep;
   const now = options.now || Date.now;
 
   // The client is only typed as unknown on the way in; the guards above and the probe check it.
@@ -192,30 +213,18 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
   function verifyTestMode(): Promise<true> {
     if (!verified) {
       verified = (async () => {
-        let list;
-        try {
-          list = await stripe.testHelpers.testClocks.list({ limit: 1 });
-        } catch (err: any) {
-          const refusal: Error = new TestModeRequiredError(
-            `Could not list test clocks, so this client is not usable in test mode. Refusing to make any changes. (${err && err.message})`
-          );
-          refusal.cause = err;
-          throw refusal;
-        }
+        const list = await refuse(
+          () => stripe.testHelpers.testClocks.list({ limit: 1 }),
+          'Could not list test clocks, so this client is not usable in test mode. Refusing to make any changes.'
+        );
         if (!list || !Array.isArray(list.data)) {
           throw new TestModeRequiredError('Listing test clocks returned an unexpected response. Refusing to make any changes.');
         }
         for (const clock of list.data) assertNotLive(clock, 'test clock');
-        let balance;
-        try {
-          balance = await stripe.balance.retrieve();
-        } catch (err: any) {
-          const refusal: Error = new TestModeRequiredError(
-            `Could not read the balance to confirm test mode. Refusing to make any changes. (${err && err.message})`
-          );
-          refusal.cause = err;
-          throw refusal;
-        }
+        const balance = await refuse(
+          () => stripe.balance.retrieve(),
+          'Could not read the balance to confirm test mode. Refusing to make any changes.'
+        );
         if (!balance || balance.livemode !== false) {
           throw new TestModeRequiredError(
             `The balance did not report livemode: false (got ${balance ? String(balance.livemode) : 'no balance'}). Refusing to make any changes.`
@@ -409,8 +418,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
       if (!existing.recurring) {
         throw new Error(`Price ${priceId} is not a recurring price. Subscription scenarios need one.`);
       }
-      const productId = typeof existing.product === 'string' ? existing.product : existing.product && existing.product.id;
-      return { priceId, productId, created: false, price: existing };
+      return { priceId, productId: idOrNull(existing.product), created: false, price: existing };
     }
     const created = assertNotLive(
       await stripe.prices.create({
@@ -422,8 +430,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
       }, ...reqOpts),
       'price'
     );
-    const productId = typeof created.product === 'string' ? created.product : created.product && created.product.id;
-    return { priceId: created.id, productId, created: true, price: created };
+    return { priceId: created.id, productId: idOrNull(created.product), created: true, price: created };
   }
 
   /** Products with prices cannot be deleted, so throwaway ones are archived instead. */

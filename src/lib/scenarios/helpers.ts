@@ -1,4 +1,4 @@
-import { periodEnd } from '../kit';
+import { idOrNull, periodEnd } from '../kit';
 import { HOUR } from '../time';
 import type { AdvanceResult, Charge, Invoice, ScenarioContext, StepDefinition, Subscription, TimeInput } from '../types';
 
@@ -92,8 +92,6 @@ export async function succeededCharges(ctx: ScenarioContext): Promise<Charge[]> 
   const charges = await ctx.stripe.charges.list({ customer: ctx.customer!.customerId, limit: 100 });
   return charges.data.filter((c) => c.status === 'succeeded');
 }
-
-const idOrNull = (value: any): string | null => (typeof value === 'string' ? value : value && typeof value.id === 'string' ? value.id : null);
 
 /**
  * Failed charges on an invoice, retries included. From API version 2025-03-31 the PaymentIntent is

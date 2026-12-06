@@ -43,7 +43,7 @@
     "build:tests": "node -e \"require('node:fs').rmSync('build-tests',{recursive:true,force:true})\" && tsc -p tsconfig.test.json",
     "test": "npm run build && npm run build:tests && node --test build-tests/unit/*.test.js",
     "test:integration": "npm run build && npm run build:tests && node --test build-tests/integration/*.test.js",
-    "prepublishOnly": "npm run build && npm test"
+    "prepublishOnly": "npm test"
   },
   "peerDependencies": {
     "stripe": ">=14.0.0 <24"
