@@ -40,6 +40,7 @@
     "node": ">=20"
   },
   "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
     "test": "node --test tests/unit/*.test.js",
     "test:integration": "node --test tests/integration/*.test.js"
   },
@@ -47,6 +48,7 @@
     "stripe": ">=14.0.0 <24"
   },
   "devDependencies": {
-    "stripe": "^23.2.0"
+    "stripe": "^23.2.0",
+    "typescript": "^6.0.3"
   }
 }
