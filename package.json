@@ -1,0 +1,44 @@
+{
+  "name": "stripe-clock-scenarios",
+  "version": "0.1.0",
+  "description": "Run ready-made Stripe billing scenarios (trial ends, renewal fails, dispute) on Stripe Test Clocks and check your app after every time jump",
+  "main": "lib/index.js",
+  "bin": {
+    "stripe-clock-scenarios": "bin/stripe-clock-scenarios.js"
+  },
+  "files": [
+    "lib",
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "stripe",
+    "test-clocks",
+    "billing",
+    "subscriptions",
+    "testing",
+    "playwright",
+    "webhooks",
+    "dunning"
+  ],
+  "license": "MIT",
+  "author": "Sara Tavares",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stavares843/stripe-clock-scenarios.git"
+  },
+  "engines": {
+    "node": ">=18.18"
+  },
+  "scripts": {
+    "test": "node --test tests/unit/*.test.js tests/integration/*.test.js",
+    "test:integration": "node --test tests/integration/*.test.js"
+  },
+  "peerDependencies": {
+    "stripe": ">=14.0.0"
+  },
+  "devDependencies": {
+    "stripe": "^23.2.0"
+  }
+}
