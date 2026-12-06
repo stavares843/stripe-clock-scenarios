@@ -1,6 +1,6 @@
 import test = require('node:test');
 import assert = require('node:assert/strict');
-import { runScenario, ScenarioStepError } from '../../dist/lib/runner';
+import { runScenario, ScenarioRunError, ScenarioStepError } from '../../dist/lib/runner';
 import { makeKit } from '../helpers/fake-stripe';
 
 const T0 = Date.UTC(2026, 0, 1) / 1000;
@@ -99,4 +99,43 @@ test('keep: true leaves the clock and price in place', async () => {
   assert.equal(result.cleanedUp, false);
   assert.ok(!callNames(stripe).includes('testClocks.del'));
   assert.ok(!callNames(stripe).includes('prices.update'));
+});
+
+test('a stopped run wraps the abort reason instead of changing it', async () => {
+  const controller = new AbortController();
+  const reason = new Error('stopped');
+  const { kit } = makeKit({ fail: { 'prices.create': () => (controller.abort(reason), null) } });
+  await assert.rejects(runScenario('trial-converts', { kit, startTime: T0, signal: controller.signal }), (err) => {
+    assert.ok(err instanceof ScenarioRunError);
+    assert.equal(err.cause, reason);
+    assert.match(err.message, /stopped/);
+    assert.equal(err.result!.cleanedUp, true);
+    return true;
+  });
+  assert.equal(controller.signal.reason, reason);
+  assert.deepEqual(Object.keys(reason), []);
+});
+
+test('a failure outside a step leaves the original error untouched and rides on cause', async () => {
+  const original = new Error('rate limited');
+  const delError = new Error('network down');
+  const { kit } = makeKit({ fail: { 'prices.create': original, 'testClocks.del': delError } });
+  await assert.rejects(runScenario('trial-converts', { kit, startTime: T0 }), (err) => {
+    assert.ok(err instanceof ScenarioRunError);
+    assert.ok(!(err instanceof ScenarioStepError));
+    assert.equal(err.cause, original);
+    assert.deepEqual(err.cleanupErrors, [delError]);
+    return true;
+  });
+  assert.deepEqual(Object.keys(original), []);
+});
+
+test('a pass whose cleanup fails throws a ScenarioRunError with the result', async () => {
+  const { kit } = makeKit({ fail: { 'testClocks.del': new Error('network down') } });
+  await assert.rejects(runScenario('trial-converts', { kit, startTime: T0 }), (err) => {
+    assert.ok(err instanceof ScenarioRunError);
+    assert.equal(err.result!.scenario, 'trial-converts');
+    assert.equal(err.result!.cleanedUp, false);
+    return true;
+  });
 });

@@ -8,18 +8,38 @@ import type {
   StepDefinition, Subscription, SweepOptions, SweepResult,
 } from './types';
 
-export class ScenarioStepError extends Error {
-  declare step?: Step;
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+const toError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)));
+
+/**
+ * What runScenario throws once cleanup has run: `result` is the partial result, `cleanupErrors`
+ * what cleanup could not remove, and `cause` the original error.
+ */
+export class ScenarioRunError extends Error {
   declare result?: ScenarioResult;
   declare cleanupErrors?: Error[];
 
-  constructor(message?: string, { step, cause }: { step?: Step; cause?: unknown } = {}) {
+  constructor(message?: string, { cause, result, cleanupErrors }: { cause?: unknown; result?: ScenarioResult; cleanupErrors?: Error[] } = {}) {
     super(message);
-    this.name = 'ScenarioStepError';
-    this.step = step;
-    if (cause) this.cause = cause;
+    this.name = 'ScenarioRunError';
+    if (cause !== undefined) this.cause = cause;
+    if (result) this.result = result;
+    if (cleanupErrors) this.cleanupErrors = cleanupErrors;
   }
 }
+
+/** A step, its check or your onStep failed; `step` says which and `cause` is the original error. */
+export class ScenarioStepError extends ScenarioRunError {
+  declare step?: Step;
+
+  constructor(message?: string, { step, cause }: { step?: Step; cause?: unknown } = {}) {
+    super(message, { cause });
+    this.name = 'ScenarioStepError';
+    this.step = step;
+  }
+}
+
+type Report = NonNullable<ScenarioOptions['onProgress']>;
 
 function resolveScenario(scenario: ScenarioName | ScenarioDefinition): ScenarioDefinition {
   if (scenario && typeof scenario === 'object') return scenario;
@@ -31,8 +51,9 @@ function resolveScenario(scenario: ScenarioName | ScenarioDefinition): ScenarioD
 }
 
 /** Runs a step's own check on fresh reads until it returns null or the status timeout runs out. */
-async function verifyStep(kit: Kit, ctx: ScenarioContext, def: StepDefinition, step: Step, first: Subscription): Promise<Subscription> {
-  const id = ctx.subscription!.subscriptionId;
+async function verifyStep(
+  kit: Kit, ctx: ScenarioContext, step: Step, verify: NonNullable<StepDefinition['verify']>, id: string, first: Subscription,
+): Promise<Subscription> {
   let problem: string | null = null;
   let latest = first;
   let fresh = false;
@@ -40,7 +61,7 @@ async function verifyStep(kit: Kit, ctx: ScenarioContext, def: StepDefinition, s
     async () => {
       if (fresh) latest = await ctx.stripe.subscriptions.retrieve(id, { expand: ['latest_invoice'] });
       fresh = true;
-      problem = await def.verify!(ctx, latest);
+      problem = await verify(ctx, latest);
       return problem ? null : latest;
     },
     {
@@ -50,7 +71,19 @@ async function verifyStep(kit: Kit, ctx: ScenarioContext, def: StepDefinition, s
       describe: () => problem as string,
     }
   );
-  return onTimeout(polled, (err) => new ScenarioStepError(`Step "${def.name}" check failed: ${problem}`, { step, cause: err }));
+  return onTimeout(polled, (err) => new ScenarioStepError(`Step "${step.name}" check failed: ${problem}`, { step, cause: err }));
+}
+
+/** The subscription after a step: waited into an expected status, then through the step's check. */
+async function readSubscription(kit: Kit, ctx: ScenarioContext, def: StepDefinition, step: Step, id: string): Promise<Subscription> {
+  const expect = def.expect;
+  const subscription = expect
+    ? await onTimeout(
+      kit.waitForSubscriptionStatus(id, expect, { expand: ['latest_invoice'], timeoutMs: ctx.timeouts.statusMs, signal: ctx.signal }),
+      (err) => new ScenarioStepError(`Step "${def.name}" expected the subscription to be ${expect.join(' or ')}. ${err.message}`, { step, cause: err })
+    )
+    : await ctx.stripe.subscriptions.retrieve(id, { expand: ['latest_invoice'] });
+  return def.verify ? verifyStep(kit, ctx, step, def.verify, id, subscription) : subscription;
 }
 
 function resolveKit(options: Partial<KitOptions> & { kit?: Kit }): Kit {
@@ -111,11 +144,10 @@ export async function runScenario(scenarioOrName: ScenarioName | ScenarioDefinit
     report({ type: 'notice', step: current, message });
   };
 
-  let failure: any;
   // Nothing exists yet to clean up, so a refusal is thrown as is.
   await kit.verifyTestMode();
 
-  try {
+  async function runSteps(): Promise<void> {
     // The clock goes first: it is test mode only, so a problem fails here, before a price exists.
     const start = options.startTime != null ? toUnix(options.startTime) : undefined;
     ctx.clock = await kit.createClock(start, { name: scenario.name, idempotencyKey: ctx.idempotencyKey('clock') });
@@ -137,8 +169,8 @@ export async function runScenario(scenarioOrName: ScenarioName | ScenarioDefinit
 
       try {
         await def.run(ctx);
-      } catch (err: any) {
-        throw new ScenarioStepError(`Step "${def.name}" failed: ${err.message}`, { step, cause: err });
+      } catch (err) {
+        throw new ScenarioStepError(`Step "${def.name}" failed: ${messageOf(err)}`, { step, cause: err });
       }
 
       if (ctx.customer) result.ids.customerId = ctx.customer.customerId;
@@ -146,17 +178,7 @@ export async function runScenario(scenarioOrName: ScenarioName | ScenarioDefinit
 
       let subscription: Subscription | null = null;
       if (ctx.subscription) {
-        const id = ctx.subscription.subscriptionId;
-        if (def.expect) {
-          const expect = def.expect;
-          subscription = await onTimeout(
-            kit.waitForSubscriptionStatus(id, expect, { expand: ['latest_invoice'], timeoutMs: ctx.timeouts.statusMs, signal: ctx.signal }),
-            (err) => new ScenarioStepError(`Step "${def.name}" expected the subscription to be ${expect.join(' or ')}. ${err.message}`, { step, cause: err })
-          );
-        } else {
-          subscription = await stripe.subscriptions.retrieve(id, { expand: ['latest_invoice'] });
-        }
-        if (def.verify) subscription = await verifyStep(kit, ctx, def, step, subscription);
+        subscription = await readSubscription(kit, ctx, def, step, ctx.subscription.subscriptionId);
         ctx.subscription = { ...ctx.subscription, subscription, status: subscription.status };
       }
 
@@ -182,50 +204,57 @@ export async function runScenario(scenarioOrName: ScenarioName | ScenarioDefinit
             })
           );
           await raceAbort(pending, ctx.signal);
-        } catch (err: any) {
-          throw new ScenarioStepError(`onStep for "${def.name}" threw: ${err.message}`, { step, cause: err });
+        } catch (err) {
+          throw new ScenarioStepError(`onStep for "${def.name}" threw: ${messageOf(err)}`, { step, cause: err });
         }
       }
-    }
-  } catch (err) {
-    failure = err;
-  } finally {
-    const cleanupErrors: Error[] = [];
-    if (!options.keep) {
-      if (ctx.clock) {
-        try {
-          // This run's advanceTimeoutMs can be longer than the kit's, so the wait covers it.
-          await kit.cleanup(ctx.clock, { timeoutMs: Math.max(kit.settings.cleanupWaitMs, ctx.timeouts.advanceMs) });
-          result.cleanedUp = true;
-          report({ type: 'cleanup', clockId: ctx.clock.clockId });
-        } catch (err: any) {
-          cleanupErrors.push(err);
-        }
-      }
-      if (ctx.priceInfo) {
-        try {
-          await kit.archivePrice(ctx.priceInfo);
-        } catch (err: any) {
-          cleanupErrors.push(err);
-        }
-      }
-    }
-    if (failure) {
-      if (cleanupErrors.length) failure.cleanupErrors = cleanupErrors;
-      failure.result = result;
-      // Replaces the pending throw: the scenario's own failure is reported, cleanup errors ride along.
-      // eslint-disable-next-line no-unsafe-finally
-      throw failure;
-    }
-    if (cleanupErrors.length) {
-      const err: Error & { cleanupErrors?: Error[]; result?: ScenarioResult } = new Error(`Scenario passed but cleanup failed: ${cleanupErrors.map((e) => e.message).join('; ')}`);
-      err.cleanupErrors = cleanupErrors;
-      err.result = result;
-      // eslint-disable-next-line no-unsafe-finally
-      throw err;
     }
   }
+
+  let failed = false;
+  let failure: unknown;
+  try {
+    await runSteps();
+  } catch (err) {
+    failed = true;
+    failure = err;
+  }
+  const cleanupErrors = options.keep ? [] : await cleanUp(kit, ctx, result, report);
+  if (failed) throw runError(failure, result, cleanupErrors);
+  if (cleanupErrors.length) {
+    throw new ScenarioRunError(`Scenario passed but cleanup failed: ${cleanupErrors.map(messageOf).join('; ')}`, { result, cleanupErrors });
+  }
   return result;
+}
+
+/** Deletes the clock and archives a throwaway price; returns what failed instead of throwing. */
+async function cleanUp(kit: Kit, ctx: ScenarioContext, result: ScenarioResult, report: Report): Promise<Error[]> {
+  const cleanupErrors: Error[] = [];
+  if (ctx.clock) {
+    try {
+      // This run's advanceTimeoutMs can be longer than the kit's, so the wait covers it.
+      await kit.cleanup(ctx.clock, { timeoutMs: Math.max(kit.settings.cleanupWaitMs, ctx.timeouts.advanceMs) });
+      result.cleanedUp = true;
+      report({ type: 'cleanup', clockId: ctx.clock.clockId });
+    } catch (err) {
+      cleanupErrors.push(toError(err));
+    }
+  }
+  if (ctx.priceInfo) {
+    try {
+      await kit.archivePrice(ctx.priceInfo);
+    } catch (err) {
+      cleanupErrors.push(toError(err));
+    }
+  }
+  return cleanupErrors;
+}
+
+/** The run's own step error carries the result; anything else is wrapped, so the caller's error is left as is. */
+function runError(failure: unknown, result: ScenarioResult, cleanupErrors: Error[]): ScenarioRunError {
+  const extra = cleanupErrors.length ? { result, cleanupErrors } : { result };
+  if (failure instanceof ScenarioStepError) return Object.assign(failure, extra);
+  return new ScenarioRunError(messageOf(failure), { cause: failure, ...extra });
 }
 
 /** Removes what earlier runs left behind; the same apiKey, client and kit options as runScenario. */

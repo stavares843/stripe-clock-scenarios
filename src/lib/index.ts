@@ -1,6 +1,6 @@
 export { createKit, pollUntil, periodEnd, TimeoutError, ClockFailedError, CREATED_BY, CLOCK_NAME_PREFIX } from './kit';
 export { assertTestModeKey, assertNotLive, TestModeRequiredError } from './guard';
-export { runScenario, sweep, listScenarios, ScenarioStepError } from './runner';
+export { runScenario, sweep, listScenarios, ScenarioRunError, ScenarioStepError } from './runner';
 export { scenarios } from './scenarios';
 export { MINUTE, HOUR, DAY, toUnix } from './time';
 export type {

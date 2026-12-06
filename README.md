@@ -413,16 +413,22 @@ deleting the clock does not remove them.
 
 ## Cleanup
 
-`runScenario` deletes the clock in a `finally`: after a pass, after a failed
-step, and after your `onStep` throws. Deleting a clock deletes the customers on
-it and cancels their subscriptions. If cleanup itself fails, the original
-error is still the one thrown, with the cleanup failures on
-`error.cleanupErrors`. Pass `keep: true` to leave everything in place for
+`runScenario` deletes the clock after a pass, after a failed step, and after
+your `onStep` throws. Deleting a clock deletes the customers on it and cancels
+their subscriptions. Pass `keep: true` to leave everything in place for
 inspection in the Dashboard (Billing, Subscriptions, Simulations).
+
+Once cleanup has run, a failed run throws a `ScenarioRunError` with the
+partial result on `error.result` and anything cleanup could not remove on
+`error.cleanupErrors`. A failed step, check or `onStep` is a
+`ScenarioStepError` (a subclass) with `error.step`. Anything else, such as a
+Stripe error while creating the clock or the `signal`'s abort reason, is
+wrapped: the original is on `error.cause` and is never changed. A run that
+passes but cannot clean up throws a `ScenarioRunError` too.
 
 ### Sweeping up after killed runs
 
-A `finally` does not run when the process is killed outright (a CI job hits
+Cleanup does not run when the process is killed outright (a CI job hits
 its time limit, a worker is killed with SIGKILL). So everything the kit
 creates is tagged: test clocks get a name starting with
 `stripe-clock-scenarios: ` (clocks have no metadata), and customers,

@@ -204,8 +204,9 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
     : new (loadStripe())(apiKey, { appInfo: { name: 'stripe-clock-scenarios' }, ...(options.stripeConfig || {}) });
 
   // options.signal is every wait's default; a method's own signal overrides it, and null turns it off.
+  const signalFor = (s: AbortSignal | null | undefined) => (s === undefined ? options.signal : s);
   const poll = <T>(check: () => T | Promise<T>, opts?: PollOptions): Promise<NonNullable<T>> =>
-    pollUntil(check, { sleep, now, signal: options.signal, ...definedOnly(opts) });
+    pollUntil(check, { sleep, now, ...definedOnly(opts), signal: signalFor(opts && opts.signal) });
 
   // Listing clocks fails with a live key; an empty list has no livemode, so the balance is read too.
   // A failed probe runs again on the next call.
@@ -375,7 +376,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
     while (current.frozen_time < target) {
       const next = maxStepSeconds ? Math.min(target, current.frozen_time + maxStepSeconds) : target;
       // Do not start another jump once the run has been stopped.
-      throwIfAborted(signal === undefined ? options.signal : signal);
+      throwIfAborted(signalFor(signal));
       await stripe.testHelpers.testClocks.advance(clockId, { frozen_time: next });
       jumps += 1;
       current = await waitForClockReady(clockId, { timeoutMs, intervalMs, atLeast: next, signal });
