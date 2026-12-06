@@ -1,24 +1,26 @@
-'use strict';
-
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
+import test = require('node:test');
+import assert = require('node:assert/strict');
+import fs = require('node:fs');
+import path = require('node:path');
 
 const root = path.join(__dirname, '..', '..');
 const pkg = require('../../package.json');
 
-test('every runtime export is declared in lib/index.d.ts', () => {
-  const dts = fs.readFileSync(path.join(root, 'lib', 'index.d.ts'), 'utf8');
-  const declared = new Set([...dts.matchAll(/^export (?:declare )?(?:function|const|class) (\w+)/gm)].map((m) => m[1]));
-  const runtime = Object.keys(require('../../lib'));
+test('every runtime export is declared in dist/lib/index.d.ts', () => {
+  const dts = fs.readFileSync(path.join(root, 'dist', 'lib', 'index.d.ts'), 'utf8');
+  // The generated file re-exports values by name; `export type { ... }` lines carry no runtime value.
+  const declared = new Set([
+    ...[...dts.matchAll(/^export (?:declare )?(?:function|const|class) (\w+)/gm)].map((m) => m[1]),
+    ...[...dts.matchAll(/^export \{([^}]*)\} from/gm)].flatMap((m) => m[1].split(',').map((n) => n.trim()).filter(Boolean)),
+  ]);
+  const runtime = Object.keys(require('../../dist/lib'));
   assert.deepEqual(runtime.filter((name) => !declared.has(name)), []);
   assert.deepEqual([...declared].filter((name) => !runtime.includes(name)), []);
 });
 
 test('package.json exports the entry point, its types and package.json', () => {
-  assert.equal(pkg.exports['.'].default, './lib/index.js');
-  assert.equal(pkg.exports['.'].types, './lib/index.d.ts');
+  assert.equal(pkg.exports['.'].default, './dist/lib/index.js');
+  assert.equal(pkg.exports['.'].types, './dist/lib/index.d.ts');
   assert.equal(pkg.exports['./package.json'], './package.json');
   assert.ok(fs.existsSync(path.join(root, pkg.exports['.'].default)));
   assert.ok(fs.existsSync(path.join(root, pkg.exports['.'].types)));

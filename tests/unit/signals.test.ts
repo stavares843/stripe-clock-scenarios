@@ -1,17 +1,15 @@
-'use strict';
-
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const { runScenario } = require('../../lib/runner');
-const { makeKit } = require('../helpers/fake-stripe');
+import test = require('node:test');
+import assert = require('node:assert/strict');
+import { runScenario } from '../../dist/lib/runner';
+import { makeKit } from '../helpers/fake-stripe';
 
 const T0 = Date.UTC(2026, 0, 1) / 1000;
 const DAY = 86400;
 
-const callNames = (stripe) => stripe.calls.map((c) => c.name);
+const callNames = (stripe: any) => stripe.calls.map((c: any) => c.name);
 
 /** fail hook that aborts `controller` the first time the call is made, then lets it through. */
-function abortOn(controller) {
+function abortOn(controller: any) {
   let fired = false;
   return () => {
     if (!fired) {
@@ -30,7 +28,7 @@ test('cleanup waits as long as an advance may take, not only cleanupWaitMs', asy
   await stripe.testHelpers.testClocks.advance(clock.clockId, { frozen_time: T0 + DAY });
   const done = await kit.cleanup(clock);
   assert.deepEqual(done, { clockId: clock.clockId, deleted: true });
-  assert.equal(callNames(stripe).filter((n) => n === 'testClocks.del').length, 1);
+  assert.equal(callNames(stripe).filter((n: any) => n === 'testClocks.del').length, 1);
 });
 
 test('an explicit cleanup timeoutMs is used as given', async () => {
@@ -98,7 +96,7 @@ test('a split jump does not start its next chunk once the signal has fired', asy
     const clock = await kit.createClock(T0);
     const options = { maxStepSeconds: 10 * DAY, ...(where === 'call' ? { signal: controller.signal } : {}) };
     await assert.rejects(kit.advance(clock, T0 + 25 * DAY, options), /stopped/, where);
-    assert.equal(callNames(stripe).filter((n) => n === 'testClocks.advance').length, 1, where);
+    assert.equal(callNames(stripe).filter((n: any) => n === 'testClocks.advance').length, 1, where);
   }
 });
 
@@ -110,12 +108,12 @@ test('cleanup still waits for an advancing clock when the kit\'s signal has fire
   controller.abort(new Error('stopped'));
   const done = await kit.cleanup(clock);
   assert.deepEqual(done, { clockId: clock.clockId, deleted: true });
-  assert.equal(callNames(stripe).filter((n) => n === 'testClocks.del').length, 1);
+  assert.equal(callNames(stripe).filter((n: any) => n === 'testClocks.del').length, 1);
 });
 
 test('a signal that fires after a step\'s waits stops the run before the next step makes changes', async () => {
   const controller = new AbortController();
-  const started = [];
+  const started: any[] = [];
   // The setup step's last read is the customer; the next step swaps the card.
   const { kit, stripe } = makeKit({ fail: { 'customers.retrieve': abortOn(controller) } });
   await assert.rejects(
@@ -130,7 +128,7 @@ test('a signal that fires after a step\'s waits stops the run before the next st
     /stopped/
   );
   assert.deepEqual(started, ['setup']);
-  const attached = stripe.calls.filter((c) => c.name === 'paymentMethods.attach').map((c) => c.args.token);
+  const attached = stripe.calls.filter((c: any) => c.name === 'paymentMethods.attach').map((c: any) => c.args.token);
   assert.deepEqual(attached, ['pm_card_visa']);
   assert.ok(callNames(stripe).includes('testClocks.del'));
 });

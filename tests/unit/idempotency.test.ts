@@ -1,15 +1,13 @@
-'use strict';
-
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const { runScenario } = require('../../lib/runner');
-const { makeKit, DAY } = require('../helpers/fake-stripe');
+import test = require('node:test');
+import assert = require('node:assert/strict');
+import { runScenario } from '../../dist/lib/runner';
+import { makeKit, DAY } from '../helpers/fake-stripe';
 
 const T0 = Date.UTC(2026, 0, 1) / 1000;
 const CREATES = ['testClocks.create', 'prices.create', 'customers.create', 'paymentMethods.attach', 'subscriptions.create'];
 
-const keyed = (stripe) =>
-  stripe.calls.filter((c) => CREATES.includes(c.name)).map((c) => [c.name, c.options && c.options.idempotencyKey]);
+const keyed = (stripe: any) =>
+  stripe.calls.filter((c: any) => CREATES.includes(c.name)).map((c: any) => [c.name, c.options && c.options.idempotencyKey]);
 
 test('every create call in a scenario carries an idempotency key built from the run id and step', async () => {
   const { kit, stripe } = makeKit();
@@ -35,8 +33,8 @@ test('the same run id gives the same keys, and a new run gets a new random run i
   const third = await runScenario('trial-converts', { kit: c.kit, startTime: T0 });
   assert.deepEqual(keyed(a.stripe), keyed(b.stripe));
   assert.match(third.runId, /^[0-9a-f-]{36}$/);
-  assert.ok(keyed(c.stripe).every(([, key]) => key.includes(third.runId)));
-  const keys = keyed(a.stripe).map(([, key]) => key);
+  assert.ok(keyed(c.stripe).every(([, key]: any) => key.includes(third.runId)));
+  const keys = keyed(a.stripe).map(([, key]: any) => key);
   assert.equal(new Set(keys).size, keys.length, 'no two creates share a key');
 });
 
@@ -63,7 +61,7 @@ test('primitives send no idempotency key unless given one', async () => {
   const { kit, stripe } = makeKit();
   const clock = await kit.createClock(T0);
   await kit.createCustomerOnClock(clock);
-  assert.deepEqual(keyed(stripe).map(([, key]) => key), [undefined, undefined, undefined]);
+  assert.deepEqual(keyed(stripe).map(([, key]: any) => key), [undefined, undefined, undefined]);
   await kit.advance(clock, T0 + DAY);
 });
 

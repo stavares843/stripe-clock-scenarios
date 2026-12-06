@@ -1,24 +1,8 @@
-'use strict';
+// In-memory Stripe for the kit's calls: billing is derived from the clock on every read, and every
+// call is recorded so tests can assert order. config switches the shapes and failures it models.
+import { createKit } from '../../dist/lib/kit';
 
-// A small in-memory stand-in for the parts of the Stripe SDK the kit uses.
-// It models just enough billing behaviour (trials, renewals, a failing card,
-// dunning, disputes) for the scenarios to walk through their steps, and it
-// records every call so tests can assert order.
-//
-// Billing is derived from the clock's frozen_time on every read: an invoice
-// at subscription creation, one at the trial end, one per 30 day period after
-// that (config.periodDays changes the length). A charge on
-// pm_card_chargeCustomerFail fails and is retried every RETRY_EVERY (or
-// config.retryEvery) until DUNNING has passed, then the subscription ends.
-//
-// Each invoice attempt that is really charged has a charge on the invoice's
-// PaymentIntent (pi_<invoice id>), which invoicePayments.list points to, as in
-// API versions from 2025-03-31 on. config.legacyInvoiceApi drops
-// invoicePayments and puts payment_intent on the invoice instead, the older
-// shape. config.retriesNotCharged counts retries in attempt_count without
-// charging them, which Stripe does when there is no new payment method to try.
-
-const DAY = 86400;
+export const DAY = 86400;
 const PERIOD = 30 * DAY;
 const DUNNING = 14 * DAY;
 const RETRY_EVERY = 2 * DAY;
@@ -26,12 +10,12 @@ const AMOUNT = 1500;
 const FAILING = 'pm_card_chargeCustomerFail';
 const DISPUTING = 'pm_card_createDispute';
 
-function stripeError(message, extra) {
+function stripeError(message?: any, extra?: any) {
   return Object.assign(new Error(message), extra);
 }
 
-function createFakeStripe(config = {}) {
-  const calls = [];
+export function createFakeStripe(config: Record<string, any> = {}) {
+  const calls: any[] = [];
   const state = {
     clocks: new Map(),
     customers: new Map(),
@@ -47,19 +31,19 @@ function createFakeStripe(config = {}) {
   const readyAfter = config.readyAfter == null ? 2 : config.readyAfter;
   const staleReads = config.staleReads == null ? 1 : config.staleReads;
   const retryEvery = config.retryEvery || RETRY_EVERY;
-  const nextId = (prefix) => `${prefix}_${++state.seq}`;
+  const nextId = (prefix?: any) => `${prefix}_${++state.seq}`;
   // Wall clock time in unix seconds, for `created`. Follows the kit's fake time when given.
   const wallNow = () => Math.floor((config.now ? config.now() : Date.UTC(2026, 0, 1)) / 1000);
 
-  function paginate(items, params = {}) {
+  function paginate(items?: any, params: Record<string, any> = {}) {
     let start = 0;
-    if (params.starting_after) start = items.findIndex((i) => i.id === params.starting_after) + 1;
+    if (params.starting_after) start = items.findIndex((i?: any) => i.id === params.starting_after) + 1;
     const limit = params.limit || 10;
     const data = items.slice(start, start + limit);
     return { object: 'list', data, has_more: start + limit < items.length };
   }
 
-  function record(name, args, options) {
+  function record(name?: any, args?: any, options?: any) {
     calls.push(options === undefined ? { name, args } : { name, args, options });
     const failure = config.fail && config.fail[name];
     if (failure) {
@@ -73,11 +57,9 @@ function createFakeStripe(config = {}) {
   }
 
   /**
-   * Like Stripe: a create with an idempotency key it has already seen returns
-   * the first response instead of creating again. Different parameters under
-   * the same key are refused.
+   * Like Stripe: a seen idempotency key returns the first response; other parameters under it are refused.
    */
-  async function idempotent(name, params, options, create) {
+  async function idempotent(name?: any, params?: any, options?: any, create?: any) {
     const key = options && options.idempotencyKey;
     if (!key) return create();
     const seen = state.idempotent.get(key);
@@ -96,28 +78,28 @@ function createFakeStripe(config = {}) {
     return response;
   }
 
-  function publicClock(clock) {
+  function publicClock(clock?: any) {
     const { id, object, livemode, frozen_time, status, name, created } = clock;
     return { id, object, livemode, frozen_time, status, name, created };
   }
 
-  function clockOfCustomer(customerId) {
+  function clockOfCustomer(customerId?: any) {
     const c = state.customers.get(customerId);
     return state.clocks.get(c.test_clock);
   }
 
-  function nowFor(sub) {
+  function nowFor(sub?: any) {
     return clockOfCustomer(sub.customer).frozen_time;
   }
 
-  function periodEndAt(sub, t) {
+  function periodEndAt(sub?: any, t?: any) {
     const anchor = sub.trial_end || sub.start;
     if (t < anchor) return anchor;
     return anchor + (Math.floor((t - anchor) / period) + 1) * period;
   }
 
   /** The customer's default card at clock time `at` (the last one set at or before it). */
-  function tokenAt(customer, at) {
+  function tokenAt(customer?: any, at?: any) {
     let token = null;
     for (const entry of customer.tokens) if (entry.at <= at) token = entry.token;
     return token;
@@ -127,7 +109,7 @@ function createFakeStripe(config = {}) {
    * Every invoice the subscription has at clock time `t`, oldest first, plus
    * when and how the subscription ended, if it has.
    */
-  function billing(sub, t) {
+  function billing(sub?: any, t?: any) {
     const customer = state.customers.get(sub.customer);
     const invoices = [sub.firstInvoice];
     let endedAt = null;
@@ -167,7 +149,7 @@ function createFakeStripe(config = {}) {
           invoice.attempts.push({ at: r, token: retryToken, ok: retryToken !== FAILING, charged: !config.retriesNotCharged });
           if (retryToken !== FAILING) break;
         }
-        const paid = invoice.attempts.some((a) => a.ok);
+        const paid = invoice.attempts.some((a?: any) => a.ok);
         if (!paid && t >= b + DUNNING) {
           endedAt = b + DUNNING;
           endStatus = config.dunningEndStatus || 'canceled';
@@ -178,8 +160,8 @@ function createFakeStripe(config = {}) {
     return { invoices, endedAt, endStatus };
   }
 
-  function invoiceView(sub, invoice, t) {
-    const paid = invoice.amount_due === 0 || invoice.attempts.some((a) => a.ok);
+  function invoiceView(sub?: any, invoice?: any, t?: any) {
+    const paid = invoice.amount_due === 0 || invoice.attempts.some((a?: any) => a.ok);
     let nextAttempt = null;
     if (!paid) {
       const after = invoice.attempts[invoice.attempts.length - 1].at + retryEvery;
@@ -203,7 +185,7 @@ function createFakeStripe(config = {}) {
     };
   }
 
-  function statusOf(sub) {
+  function statusOf(sub?: any) {
     const t = nowFor(sub);
     if (config.subscriptionStatus) return config.subscriptionStatus(sub, t);
     const { invoices, endedAt, endStatus } = billing(sub, t);
@@ -214,7 +196,7 @@ function createFakeStripe(config = {}) {
     return 'active';
   }
 
-  function view(sub, params) {
+  function view(sub?: any, params?: any) {
     const t = nowFor(sub);
     const { invoices } = billing(sub, t);
     const latest = invoiceView(sub, invoices[invoices.length - 1], t);
@@ -236,14 +218,14 @@ function createFakeStripe(config = {}) {
   }
 
   /** Every charge on the customer's invoices (or everyone's), at the clock's current time. */
-  function chargesFor(customerId) {
-    const charges = [];
+  function chargesFor(customerId?: any) {
+    const charges: any[] = [];
     for (const sub of state.subs.values()) {
       if (customerId !== undefined && sub.customer !== customerId) continue;
       const t = nowFor(sub);
       for (const invoice of billing(sub, t).invoices) {
         if (invoice.amount_due === 0) continue;
-        invoice.attempts.forEach((attempt, n) => {
+        invoice.attempts.forEach((attempt?: any, n?: any) => {
           if (attempt.charged === false) return;
           charges.push({
             id: `ch_${invoice.id}_${n + 1}`,
@@ -266,28 +248,29 @@ function createFakeStripe(config = {}) {
   }
 
   /** The invoice with this id and the subscription it belongs to, at the clock's current time. */
-  function findInvoice(id) {
+  function findInvoice(id?: any) {
     for (const sub of state.subs.values()) {
       const t = nowFor(sub);
-      const invoice = billing(sub, t).invoices.find((i) => i.id === id);
+      const invoice = billing(sub, t).invoices.find((i?: any) => i.id === id);
       if (invoice) return { sub, invoice, t };
     }
     return null;
   }
-  const stripe = {
+  // Loose on purpose: a stand-in for an SDK whose types vary by major.
+  const stripe: Record<string, any> = {
     calls,
     state,
     testHelpers: {
       testClocks: {
-        async list(params) {
+        async list(params?: any) {
           record('testClocks.list', params);
           // Stripe rejects test helper endpoints for a live key.
           if (config.liveKey) {
             throw stripeError('Test clocks are only available in test mode.', { statusCode: 400, type: 'StripeInvalidRequestError' });
           }
-          return paginate([...state.clocks.values()].filter((c) => !c.deleted).map(publicClock), params);
+          return paginate([...state.clocks.values()].filter((c?: any) => !c.deleted).map(publicClock), params);
         },
-        async create(params, options) {
+        async create(params?: any, options?: any) {
           record('testClocks.create', params, options);
           return idempotent('testClocks.create', params, options, () => {
             const clock = {
@@ -305,7 +288,7 @@ function createFakeStripe(config = {}) {
             return publicClock(clock);
           });
         },
-        async retrieve(id) {
+        async retrieve(id?: any) {
           record('testClocks.retrieve', id);
           const clock = state.clocks.get(id);
           if (!clock || clock.deleted) throw stripeError('No such test clock', { code: 'resource_missing', statusCode: 404 });
@@ -330,7 +313,7 @@ function createFakeStripe(config = {}) {
           }
           return publicClock(clock);
         },
-        async advance(id, params) {
+        async advance(id?: any, params?: any) {
           record('testClocks.advance', { id, ...params });
           const clock = state.clocks.get(id);
           if (clock.status === 'advancing') {
@@ -347,7 +330,7 @@ function createFakeStripe(config = {}) {
           clock.staleReads = staleReads;
           return { ...publicClock(clock), status: 'advancing' };
         },
-        async del(id) {
+        async del(id?: any) {
           record('testClocks.del', id);
           const clock = state.clocks.get(id);
           if (!clock || clock.deleted) throw stripeError('No such test clock', { code: 'resource_missing', statusCode: 404 });
@@ -360,7 +343,7 @@ function createFakeStripe(config = {}) {
       },
     },
     customers: {
-      async create(params, options) {
+      async create(params?: any, options?: any) {
         record('customers.create', params, options);
         return idempotent('customers.create', params, options, () => {
           const c = {
@@ -378,7 +361,7 @@ function createFakeStripe(config = {}) {
           return { ...visible };
         });
       },
-      async update(id, params) {
+      async update(id?: any, params?: any) {
         record('customers.update', { id, ...params });
         const c = state.customers.get(id);
         const pmId = params.invoice_settings && params.invoice_settings.default_payment_method;
@@ -388,14 +371,14 @@ function createFakeStripe(config = {}) {
         }
         return { ...c };
       },
-      async retrieve(id) {
+      async retrieve(id?: any) {
         record('customers.retrieve', id);
         const { tokens, ...customer } = state.customers.get(id);
         return customer;
       },
     },
     paymentMethods: {
-      async attach(token, params, options) {
+      async attach(token?: any, params?: any, options?: any) {
         record('paymentMethods.attach', { token, ...params }, options);
         return idempotent('paymentMethods.attach', { token, ...params }, options, () => {
           const id = nextId('pm');
@@ -403,13 +386,13 @@ function createFakeStripe(config = {}) {
           return { id, object: 'payment_method', livemode: false, customer: params.customer };
         });
       },
-      async update(id, params) {
+      async update(id?: any, params?: any) {
         record('paymentMethods.update', { id, ...params });
         return { id, object: 'payment_method', livemode: false, metadata: params.metadata || {} };
       },
     },
     subscriptions: {
-      async create(params, options) {
+      async create(params?: any, options?: any) {
         record('subscriptions.create', params, options);
         return idempotent('subscriptions.create', params, options, () => {
           const customer = state.customers.get(params.customer);
@@ -438,18 +421,18 @@ function createFakeStripe(config = {}) {
           return view(sub, params);
         });
       },
-      async retrieve(id, params) {
+      async retrieve(id?: any, params?: any) {
         record('subscriptions.retrieve', { id, ...(params || {}) });
         return view(state.subs.get(id), params);
       },
-      async update(id, params) {
+      async update(id?: any, params?: any) {
         record('subscriptions.update', { id, ...params });
         const sub = state.subs.get(id);
         Object.assign(sub, params);
         if (params.cancel_at_period_end) sub.cancel_requested_at = nowFor(sub);
         return view(sub, params);
       },
-      async cancel(id) {
+      async cancel(id?: any) {
         record('subscriptions.cancel', id);
         const sub = state.subs.get(id);
         sub.canceled_at = nowFor(sub);
@@ -457,7 +440,7 @@ function createFakeStripe(config = {}) {
       },
     },
     prices: {
-      async create(params, options) {
+      async create(params?: any, options?: any) {
         record('prices.create', params, options);
         return idempotent('prices.create', params, options, () => {
           const product = {
@@ -484,39 +467,39 @@ function createFakeStripe(config = {}) {
           return { ...price };
         });
       },
-      async retrieve(id) {
+      async retrieve(id?: any) {
         record('prices.retrieve', id);
         const price = state.prices.get(id) || (config.prices && config.prices[id]);
         if (!price) throw stripeError('No such price', { code: 'resource_missing', statusCode: 404 });
         return { ...price };
       },
-      async update(id, params) {
+      async update(id?: any, params?: any) {
         record('prices.update', { id, ...params });
         const price = state.prices.get(id);
         if (price) Object.assign(price, params);
         return { id, ...params };
       },
-      async list(params) {
+      async list(params?: any) {
         record('prices.list', params);
-        const all = [...state.prices.values()].filter((p) => params.active == null || p.active === params.active);
-        return paginate(all.map((p) => ({ ...p })), params);
+        const all = [...state.prices.values()].filter((p?: any) => params.active == null || p.active === params.active);
+        return paginate(all.map((p?: any) => ({ ...p })), params);
       },
     },
     products: {
-      async update(id, params) {
+      async update(id?: any, params?: any) {
         record('products.update', { id, ...params });
         const product = state.products.get(id);
         if (product) Object.assign(product, params);
         return { id, ...params };
       },
-      async list(params) {
+      async list(params?: any) {
         record('products.list', params);
-        const all = [...state.products.values()].filter((p) => params.active == null || p.active === params.active);
-        return paginate(all.map((p) => ({ ...p })), params);
+        const all = [...state.products.values()].filter((p?: any) => params.active == null || p.active === params.active);
+        return paginate(all.map((p?: any) => ({ ...p })), params);
       },
     },
     charges: {
-      async list(params) {
+      async list(params?: any) {
         record('charges.list', params);
         const data = [];
         for (const charge of chargesFor(params.customer)) {
@@ -541,7 +524,7 @@ function createFakeStripe(config = {}) {
       },
     },
     invoices: {
-      async retrieve(id) {
+      async retrieve(id?: any) {
         record('invoices.retrieve', id);
         const found = findInvoice(id);
         if (!found) throw stripeError('No such invoice', { code: 'resource_missing', statusCode: 404 });
@@ -549,7 +532,7 @@ function createFakeStripe(config = {}) {
       },
     },
     invoicePayments: {
-      async list(params) {
+      async list(params?: any) {
         record('invoicePayments.list', params);
         const found = findInvoice(params.invoice);
         if (!found || !found.invoice.attempts.length) return { object: 'list', data: [], has_more: false };
@@ -574,19 +557,19 @@ function createFakeStripe(config = {}) {
       },
     },
     disputes: {
-      async list(params) {
+      async list(params?: any) {
         record('disputes.list', params);
         const d = state.disputes.get(params.charge);
         return { data: d ? [{ ...d }] : [] };
       },
-      async update(id, params) {
+      async update(id?: any, params?: any) {
         record('disputes.update', { id, ...params });
         for (const d of state.disputes.values()) {
           if (d.id === id) d.status = params.evidence.uncategorized_text === 'winning_evidence' ? 'won' : 'lost';
         }
         return { id };
       },
-      async retrieve(id) {
+      async retrieve(id?: any) {
         record('disputes.retrieve', id);
         for (const d of state.disputes.values()) if (d.id === id) return { ...d };
         throw stripeError('No such dispute');
@@ -596,11 +579,11 @@ function createFakeStripe(config = {}) {
   if (config.legacyInvoiceApi) delete stripe.invoicePayments;
   // Like a real client, every call returns to the event loop before it
   // answers, so a loop of calls cannot starve timers (test timeouts included).
-  const yieldFirst = (resource) => {
+  const yieldFirst = (resource?: any) => {
     for (const [name, value] of Object.entries(resource)) {
       if (typeof value === 'function') {
-        resource[name] = async (...args) => {
-          await new Promise((r) => setImmediate(r));
+        resource[name] = async (...args: any[]) => {
+          await new Promise((r?: any) => setImmediate(r));
           return value(...args);
         };
       } else if (value && typeof value === 'object') {
@@ -616,34 +599,29 @@ function createFakeStripe(config = {}) {
     stripe._authenticator = Object.assign(async () => {}, { _apiKey: config.authenticatorKey });
   }
   if (config.authField) {
-    stripe.getApiField = (key) => (key === 'auth' ? config.authField : undefined);
+    stripe.getApiField = (key?: any) => (key === 'auth' ? config.authField : undefined);
   }
   return stripe;
 }
 
 /** Fake time: sleep() moves now() forward instead of waiting. */
-function fakeTime(start = Date.UTC(2026, 0, 1)) {
+export function fakeTime(start = Date.UTC(2026, 0, 1)) {
   let t = start;
   return {
     now: () => t,
-    sleep: async (ms) => {
+    sleep: async (ms?: any) => {
       t += ms;
-      await new Promise((r) => setImmediate(r));
+      await new Promise((r?: any) => setImmediate(r));
     },
   };
 }
 
-const TEST_KEY = 'sk_test_fake_key_for_unit_tests';
-
-module.exports = { createFakeStripe, fakeTime, TEST_KEY, DAY };
+export const TEST_KEY = 'sk_test_fake_key_for_unit_tests';
 
 /** A kit wired to a fake client and fake time, so polling runs instantly. */
-function makeKit(config = {}, kitOptions = {}) {
-  const { createKit } = require('../../lib/kit');
+export function makeKit(config: Record<string, any> = {}, kitOptions: Record<string, any> = {}) {
   const time = fakeTime();
   const stripe = createFakeStripe({ now: time.now, ...config });
   const kit = createKit({ apiKey: TEST_KEY, client: stripe, sleep: time.sleep, now: time.now, pollIntervalMs: 1000, ...kitOptions });
   return { kit, stripe, time };
 }
-
-module.exports.makeKit = makeKit;

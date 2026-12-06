@@ -1,10 +1,8 @@
-'use strict';
+import test = require('node:test');
+import assert = require('node:assert/strict');
+import { maxStepForPrice, toUnix, DAY } from '../../dist/lib/time';
 
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const { maxStepForPrice, toUnix, DAY } = require('../../lib/time');
-
-const price = (interval, interval_count) => ({ recurring: { interval, ...(interval_count ? { interval_count } : {}) } });
+const price = (interval: string, interval_count?: number) => ({ recurring: { interval, ...(interval_count ? { interval_count } : {}) } });
 
 test('maxStepForPrice is two of the interval unit, counting a month as 28 days and a year as 365', () => {
   assert.equal(maxStepForPrice(price('day')), 2 * DAY);
@@ -31,6 +29,7 @@ test('toUnix accepts a Date, seconds and milliseconds', () => {
   assert.equal(toUnix(new Date('2026-01-01T00:00:00Z')), 1767225600);
   assert.equal(toUnix(1767225600), 1767225600);
   assert.equal(toUnix(1767225600123), 1767225600);
+  // @ts-expect-error a string is not a time
   assert.throws(() => toUnix('2026-01-01'), TypeError);
   assert.throws(() => toUnix(NaN), TypeError);
 });

@@ -1,13 +1,11 @@
-'use strict';
-
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const { runScenario, ScenarioStepError } = require('../../lib/runner');
-const { makeKit } = require('../helpers/fake-stripe');
+import test = require('node:test');
+import assert = require('node:assert/strict');
+import { runScenario, ScenarioStepError } from '../../dist/lib/runner';
+import { makeKit } from '../helpers/fake-stripe';
 
 const T0 = Date.UTC(2026, 0, 1) / 1000;
 
-const callNames = (stripe) => stripe.calls.map((c) => c.name);
+const callNames = (stripe: any) => stripe.calls.map((c: any) => c.name);
 
 test('a throwing onStep still deletes the clock and archives the price', async () => {
   const { kit, stripe } = makeKit();
@@ -22,10 +20,10 @@ test('a throwing onStep still deletes the clock and archives the price', async (
     }),
     (err) => {
       assert.ok(err instanceof ScenarioStepError);
-      assert.equal(err.step.name, 'trial-will-end');
+      assert.equal(err.step!.name, 'trial-will-end');
       assert.equal(err.cause, boom);
       assert.match(err.message, /trial banner/);
-      assert.equal(err.result.cleanedUp, true);
+      assert.equal(err.result!.cleanedUp, true);
       return true;
     }
   );
@@ -33,7 +31,7 @@ test('a throwing onStep still deletes the clock and archives the price', async (
   assert.ok(names.includes('testClocks.del'));
   assert.ok(names.includes('prices.update'));
   // nothing ran after the failing step
-  assert.equal(names.filter((n) => n === 'testClocks.advance').length, 1);
+  assert.equal(names.filter((n: any) => n === 'testClocks.advance').length, 1);
 });
 
 test('a Stripe error inside a step still cleans up', async () => {

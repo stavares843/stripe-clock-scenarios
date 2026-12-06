@@ -1,17 +1,16 @@
-'use strict';
-
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const { runScenario, listScenarios } = require('../../lib/runner');
-const { makeKit, DAY } = require('../helpers/fake-stripe');
-const { scenarios } = require('../../lib/scenarios');
+import test = require('node:test');
+import assert = require('node:assert/strict');
+import { runScenario, listScenarios } from '../../dist/lib/runner';
+import { makeKit, DAY } from '../helpers/fake-stripe';
+import { scenarios } from '../../dist/lib/scenarios';
+import type { ScenarioName } from '../../dist/lib/types';
 
 const T0 = Date.UTC(2026, 0, 1) / 1000;
 const HOUR = 3600;
 
-async function run(name, options = {}, config = {}) {
+async function run(name: any, options = {}, config = {}) {
   const { kit, stripe } = makeKit(config);
-  const seen = [];
+  const seen: any[] = [];
   const result = await runScenario(name, {
     kit,
     startTime: T0,
@@ -23,8 +22,8 @@ async function run(name, options = {}, config = {}) {
   return { result, seen, stripe };
 }
 
-const names = (seen) => seen.map((s) => s.step.name);
-const statuses = (seen) => seen.map((s) => s.subscription && s.subscription.status);
+const names = (seen: any) => seen.map((s: any) => s.step.name);
+const statuses = (seen: any) => seen.map((s: any) => s.subscription && s.subscription.status);
 
 test('lists the four scenarios', () => {
   assert.deepEqual(
@@ -54,7 +53,7 @@ test('trial-canceled cancels at trial end by default', async () => {
   const { seen, stripe } = await run('trial-canceled');
   assert.deepEqual(names(seen), ['setup', 'cancel-requested', 'trial-ended']);
   assert.deepEqual(statuses(seen), ['trialing', 'trialing', 'canceled']);
-  const update = stripe.calls.find((c) => c.name === 'subscriptions.update');
+  const update = stripe.calls.find((c: any) => c.name === 'subscriptions.update');
   assert.equal(update.args.cancel_at_period_end, true);
   assert.equal(seen[1].step.frozenTime, T0 + 3.5 * DAY);
 });
@@ -63,14 +62,14 @@ test('trial-canceled with immediate: true cancels on the spot', async () => {
   const { seen, stripe } = await run('trial-canceled', { immediate: true });
   assert.deepEqual(names(seen), ['setup', 'cancel-requested']);
   assert.deepEqual(statuses(seen), ['trialing', 'canceled']);
-  assert.ok(stripe.calls.some((c) => c.name === 'subscriptions.cancel'));
+  assert.ok(stripe.calls.some((c: any) => c.name === 'subscriptions.cancel'));
 });
 
 test('renewal-fails goes active, past_due, past_due, canceled', async () => {
   const { seen, stripe } = await run('renewal-fails');
   assert.deepEqual(names(seen), ['setup', 'card-starts-failing', 'renewal-failed', 'retrying', 'dunning-ended']);
   assert.deepEqual(statuses(seen), ['active', 'active', 'past_due', 'past_due', 'canceled']);
-  const attached = stripe.calls.filter((c) => c.name === 'paymentMethods.attach').map((c) => c.args.token);
+  const attached = stripe.calls.filter((c: any) => c.name === 'paymentMethods.attach').map((c: any) => c.args.token);
   assert.deepEqual(attached, ['pm_card_visa', 'pm_card_chargeCustomerFail']);
   // the card swap happens without moving the clock
   assert.equal(seen[1].step.frozenTime, T0);
@@ -83,7 +82,7 @@ test('renewal-fails goes active, past_due, past_due, canceled', async () => {
 
 test('renewal-fails follows next_payment_attempt one retry at a time', async () => {
   const { stripe, seen } = await run('renewal-fails');
-  const targets = stripe.calls.filter((c) => c.name === 'testClocks.advance').map((c) => c.args.frozen_time);
+  const targets = stripe.calls.filter((c: any) => c.name === 'testClocks.advance').map((c: any) => c.args.frozen_time);
   const renewal = T0 + 30 * DAY;
   assert.deepEqual(targets, [
     renewal + 2 * HOUR,
@@ -110,7 +109,7 @@ test('renewal-fails: no retry scheduled fails the retrying step with a clear mes
     assert.match(err.message, /no retry scheduled .*next_payment_attempt is null/);
     return true;
   });
-  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+  assert.ok(stripe.calls.some((c: any) => c.name === 'testClocks.del'));
 });
 
 test('renewal-fails: a first retry later than dunningDays fails the retrying step', async () => {
@@ -133,7 +132,7 @@ test('renewal-fails accepts finalStatus as a single string', async () => {
   assert.equal(statuses(seen).at(-1), 'past_due');
 });
 
-for (const [options, pattern] of [
+for (const [options, pattern] of <[Record<string, unknown>, RegExp][]>[
   [{ finalStatus: ['deleted'] }, /finalStatus must be one or more of canceled, unpaid, paused, past_due/],
   [{ finalStatus: [] }, /finalStatus must be one or more/],
   [{ retryDays: 0 }, /retryDays must be a whole number of days/],
@@ -161,7 +160,7 @@ test('renewal-fails stops with a clear error when retries run past dunningDays',
     assert.match(err.message, /later than dunningDays \(10\)/);
     return true;
   });
-  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+  assert.ok(stripe.calls.some((c: any) => c.name === 'testClocks.del'));
 });
 
 test('renewal-fails accepts paused as the end of dunning', async () => {
@@ -179,7 +178,7 @@ test('dispute finds the dispute and passes it to onStep', async () => {
   assert.deepEqual(names(seen), ['setup', 'dispute-opened']);
   assert.equal(seen[1].data.dispute.status, 'needs_response');
   assert.ok(seen[1].data.chargeId);
-  const attached = stripe.calls.filter((c) => c.name === 'paymentMethods.attach').map((c) => c.args.token);
+  const attached = stripe.calls.filter((c: any) => c.name === 'paymentMethods.attach').map((c: any) => c.args.token);
   assert.deepEqual(attached, ['pm_card_createDispute']);
 });
 
@@ -193,6 +192,7 @@ test('dispute with evidence closes the dispute', async () => {
 
 test('dispute rejects unknown evidence values before calling Stripe', async () => {
   const { kit, stripe } = makeKit();
+  // @ts-expect-error not an evidence value
   await assert.rejects(runScenario('dispute', { kit, evidence: 'please_win' }), /evidence must be one of/);
   assert.equal(stripe.calls.length, 0);
 });
@@ -211,12 +211,12 @@ test('onStep gets clock, customer, subscription, stripe and ids after every step
 
 test('onStep is awaited before the next time jump', async () => {
   const { kit, stripe } = makeKit();
-  const order = [];
+  const order: any[] = [];
   await runScenario('trial-converts', {
     kit,
     startTime: T0,
     onStep: async ({ step }) => {
-      const advancesSoFar = stripe.calls.filter((c) => c.name === 'testClocks.advance').length;
+      const advancesSoFar = stripe.calls.filter((c: any) => c.name === 'testClocks.advance').length;
       await new Promise((r) => setImmediate(r));
       order.push([step.name, advancesSoFar]);
     },
@@ -232,8 +232,8 @@ test('onStep is awaited before the next time jump', async () => {
 test('the Stripe calls happen in scenario order and end with cleanup', async () => {
   const { stripe } = await run('trial-converts');
   const writes = stripe.calls
-    .map((c) => c.name)
-    .filter((n) => !n.endsWith('.retrieve'));
+    .map((c: any) => c.name)
+    .filter((n: any) => !n.endsWith('.retrieve'));
   assert.deepEqual(writes, [
     'testClocks.list',
     'testClocks.create',
@@ -255,12 +255,12 @@ test('the Stripe calls happen in scenario order and end with cleanup', async () 
 test('your own price is used as is and never archived', async () => {
   const myPrice = { id: 'price_pro_monthly', object: 'price', livemode: false, product: 'prod_pro', recurring: { interval: 'month' } };
   const { stripe, result } = await run('trial-converts', { price: 'price_pro_monthly' }, { prices: { price_pro_monthly: myPrice } });
-  const names = stripe.calls.map((c) => c.name);
+  const names = stripe.calls.map((c: any) => c.name);
   assert.ok(!names.includes('prices.create'));
   assert.ok(!names.includes('prices.update'));
   assert.ok(!names.includes('products.update'));
   assert.equal(result.ids.priceId, 'price_pro_monthly');
-  assert.equal(stripe.calls.find((c) => c.name === 'subscriptions.create').args.items[0].price, 'price_pro_monthly');
+  assert.equal(stripe.calls.find((c: any) => c.name === 'subscriptions.create').args.items[0].price, 'price_pro_monthly');
 });
 
 test('a one-time price is refused', async () => {
@@ -272,7 +272,7 @@ test('a one-time price is refused', async () => {
 test('jumps are split to stay within two billing intervals of the price', async () => {
   const weekly = { id: 'price_weekly', object: 'price', livemode: false, product: 'prod_w', recurring: { interval: 'week', interval_count: 1 } };
   const { stripe } = await run('renewal-fails', { price: 'price_weekly' }, { prices: { price_weekly: weekly }, maxAdvanceSeconds: 14 * DAY });
-  const advances = stripe.calls.filter((c) => c.name === 'testClocks.advance');
+  const advances = stripe.calls.filter((c: any) => c.name === 'testClocks.advance');
   let prev = T0;
   for (const a of advances) {
     assert.ok(a.args.frozen_time - prev <= 14 * DAY, 'each jump is at most two weeks');
@@ -282,6 +282,7 @@ test('jumps are split to stay within two billing intervals of the price', async 
 
 test('unknown scenario names are rejected with the list of valid ones', async () => {
   const { kit } = makeKit();
+  // @ts-expect-error not a scenario
   await assert.rejects(runScenario('trial-explodes', { kit }), /Available: trial-converts, trial-canceled, renewal-fails, dispute/);
 });
 
@@ -297,19 +298,19 @@ test('trial-converts: renewed sees a new, paid subscription_cycle invoice', asyn
 });
 
 /** Runs trial-converts against a fake with `config` and expects step `stepName` to fail its check with `pattern`. */
-async function expectCheckFailure(config, stepName, pattern) {
+async function expectCheckFailure(config: any, stepName: any, pattern: any) {
   const { kit, stripe } = makeKit(config);
   await assert.rejects(runScenario('trial-converts', { kit, startTime: T0, statusTimeoutMs: 3000 }), (err) => {
     assert.equal(err.step.name, stepName);
     assert.match(err.message, pattern);
     return true;
   });
-  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+  assert.ok(stripe.calls.some((c: any) => c.name === 'testClocks.del'));
 }
 
 const TRIAL_END = T0 + 7 * DAY;
 /** latestInvoiceView hook: changes the expanded latest_invoice only once the clock is past `after`. */
-const latestAfter = (after, patch) => (view, t) => (t > after ? { ...view, ...patch } : view);
+const latestAfter = (after: any, patch: any) => (view: any, t: any) => (t > after ? { ...view, ...patch } : view);
 
 test('trial-converts: trial-ended refuses the $0 invoice from the start of the trial', async () => {
   // Stripe has not made the trial-end invoice yet, so latest_invoice is still
@@ -362,7 +363,7 @@ test('renewal-fails: the retrying check fails when no retry has happened yet', a
     assert.match(err.message, /check failed: .*attempt_count 1/);
     return true;
   });
-  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+  assert.ok(stripe.calls.some((c: any) => c.name === 'testClocks.del'));
 });
 
 test('renewal-fails: retrying jumps to the renewal invoice\'s next_payment_attempt, not a fixed retryDays', async () => {
@@ -371,7 +372,7 @@ test('renewal-fails: retrying jumps to the renewal invoice\'s next_payment_attem
   const { seen } = await run(
     'renewal-fails',
     { retryDays: 2 },
-    { nextPaymentAttempt: (computed, { invoice, t }) => (invoice.created === renewal && t < renewal + 3 * DAY ? renewal + 3 * DAY : computed) }
+    { nextPaymentAttempt: (computed: any, { invoice, t }: any) => (invoice.created === renewal && t < renewal + 3 * DAY ? renewal + 3 * DAY : computed) }
   );
   const retrying = seen.find((s) => s.step.name === 'retrying');
   assert.equal(retrying.step.frozenTime, renewal + 3 * DAY + 2 * HOUR);
@@ -387,19 +388,18 @@ test('renewal-fails: renewal-failed saves the renewal invoice, and later steps r
   const { seen, stripe } = await run('renewal-fails');
   const failed = seen.find((s) => s.step.name === 'renewal-failed');
   assert.equal(failed.data.renewalInvoiceId, failed.subscription.latest_invoice.id);
-  const reads = stripe.calls.filter((c) => c.name === 'invoices.retrieve').map((c) => c.args);
+  const reads = stripe.calls.filter((c: any) => c.name === 'invoices.retrieve').map((c: any) => c.args);
   assert.ok(reads.length > 0);
   assert.deepEqual([...new Set(reads)], [failed.data.renewalInvoiceId]);
 });
 
 test('renewal-fails: with a short billing interval dunning still follows the renewal invoice', async () => {
-  // 2 day periods: the next cycle's invoice becomes latest_invoice while the
-  // renewal invoice is still being retried. Later invoices report a retry far
-  // past dunningDays, so following latest_invoice would fail the run.
+  // 2 day periods: latest_invoice moves on while the renewal is retried, and later invoices
+  // report retries past dunningDays, so following latest_invoice would fail the run.
   const renewal = T0 + 2 * DAY;
   const config = {
     periodDays: 2,
-    nextPaymentAttempt: (computed, { invoice }) => (invoice.created !== renewal && computed != null ? computed + 100 * DAY : computed),
+    nextPaymentAttempt: (computed: any, { invoice }: any) => (invoice.created !== renewal && computed != null ? computed + 100 * DAY : computed),
   };
   const { seen } = await run('renewal-fails', {}, config);
   const byName = Object.fromEntries(seen.map((s) => [s.step.name, s]));
@@ -419,7 +419,7 @@ test('renewal-fails: renewal-failed refuses a latest invoice that is not a faile
   const original = scenarios['renewal-fails'];
   const scenario = {
     ...original,
-    steps: (options) =>
+    steps: (options: any) =>
       original.steps(options).map((def) =>
         def.name === 'renewal-failed'
           ? {
@@ -437,19 +437,19 @@ test('renewal-fails: renewal-failed refuses a latest invoice that is not a faile
     assert.match(err.message, /billing_reason subscription_create, expected the subscription_cycle renewal/);
     return true;
   });
-  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+  assert.ok(stripe.calls.some((c: any) => c.name === 'testClocks.del'));
 });
 
 test('renewal-fails: renewal-failed refuses a renewal invoice that is paid', async () => {
   // The subscription is past_due but latest_invoice reads as paid.
   const renewal = T0 + 30 * DAY;
-  const { kit, stripe } = makeKit({ latestInvoiceView: (view, t) => (t > renewal && t < renewal + DAY ? { ...view, status: 'paid' } : view) });
+  const { kit, stripe } = makeKit({ latestInvoiceView: (view: any, t: any) => (t > renewal && t < renewal + DAY ? { ...view, status: 'paid' } : view) });
   await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, statusTimeoutMs: 3000 }), (err) => {
     assert.equal(err.step.name, 'renewal-failed');
     assert.match(err.message, /the renewal invoice in_\S+ is paid, expected it to have failed/);
     return true;
   });
-  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+  assert.ok(stripe.calls.some((c: any) => c.name === 'testClocks.del'));
 });
 
 test('renewal-fails: retrying fails when attempt_count rises but no retry was charged', async () => {
@@ -459,7 +459,7 @@ test('renewal-fails: retrying fails when attempt_count rises but no retry was ch
     assert.match(err.message, /attempt_count 2 but 1 failed charge\(s\)/);
     return true;
   });
-  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+  assert.ok(stripe.calls.some((c: any) => c.name === 'testClocks.del'));
 });
 
 test('renewal-fails: failed charges are found through the invoice\'s payment_intent on older API versions', async () => {
@@ -484,7 +484,7 @@ test('renewal-fails: retryingStatus sets what renewal-failed and retrying expect
 test('renewal-fails: a next_payment_attempt that stays at or before the clock stops dunning with a clear error', { timeout: 10000 }, async () => {
   // After the jump to the 4 day retry, Stripe keeps reporting that retry.
   const renewal = T0 + 30 * DAY;
-  const stuck = (computed, { invoice, t }) => (invoice.created === renewal && t >= renewal + 4 * DAY ? renewal + 4 * DAY : computed);
+  const stuck = (computed: any, { invoice, t }: any) => (invoice.created === renewal && t >= renewal + 4 * DAY ? renewal + 4 * DAY : computed);
   const { kit, stripe } = makeKit({ nextPaymentAttempt: stuck });
   await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, statusTimeoutMs: 5000 }), (err) => {
     assert.equal(err.step.name, 'dunning-ended');
@@ -492,17 +492,17 @@ test('renewal-fails: a next_payment_attempt that stays at or before the clock st
     assert.match(err.message, /would not move the clock/);
     return true;
   });
-  const advances = stripe.calls.filter((c) => c.name === 'testClocks.advance').map((c) => c.args.frozen_time);
+  const advances = stripe.calls.filter((c: any) => c.name === 'testClocks.advance').map((c: any) => c.args.frozen_time);
   assert.deepEqual(advances, [renewal + 2 * HOUR, renewal + 2 * DAY + 2 * HOUR, renewal + 4 * DAY + 2 * HOUR]);
   // it polled for a while rather than giving up on the first read
-  assert.ok(stripe.calls.filter((c) => c.name === 'invoices.retrieve').length > 3);
-  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+  assert.ok(stripe.calls.filter((c: any) => c.name === 'invoices.retrieve').length > 3);
+  assert.ok(stripe.calls.some((c: any) => c.name === 'testClocks.del'));
 });
 
 test('renewal-fails: a stale next_payment_attempt that catches up is waited for', async () => {
   const renewal = T0 + 30 * DAY;
   let staleReads = 3;
-  const lagging = (computed, { invoice, t }) => {
+  const lagging = (computed: any, { invoice, t }: any) => {
     if (invoice.created === renewal && t === renewal + 4 * DAY + 2 * HOUR && staleReads > 0) {
       staleReads -= 1;
       return renewal + 4 * DAY;
@@ -512,13 +512,13 @@ test('renewal-fails: a stale next_payment_attempt that catches up is waited for'
   const { seen, stripe } = await run('renewal-fails', {}, { nextPaymentAttempt: lagging });
   assert.equal(staleReads, 0);
   assert.equal(seen.at(-1).data.retriesEndedAt, renewal + 14 * DAY + 2 * HOUR);
-  const advances = stripe.calls.filter((c) => c.name === 'testClocks.advance').map((c) => c.args.frozen_time);
+  const advances = stripe.calls.filter((c: any) => c.name === 'testClocks.advance').map((c: any) => c.args.frozen_time);
   assert.deepEqual(advances, [renewal + 2 * HOUR, ...[2, 4, 6, 8, 10, 12, 14].map((d) => renewal + d * DAY + 2 * HOUR)]);
 });
 
 test('renewal-fails: retrying also stops when next_payment_attempt is not after the clock', async () => {
   const renewal = T0 + 30 * DAY;
-  const { kit } = makeKit({ nextPaymentAttempt: (computed, { invoice }) => (invoice.created === renewal ? renewal : computed) });
+  const { kit } = makeKit({ nextPaymentAttempt: (computed: any, { invoice }: any) => (invoice.created === renewal ? renewal : computed) });
   await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, statusTimeoutMs: 3000 }), (err) => {
     assert.equal(err.step.name, 'retrying');
     assert.match(err.message, /would not move the clock/);
@@ -556,16 +556,16 @@ test('trial-canceled: the customer has no successful charges at the end', async 
 });
 
 /** The scenario with one step's clock jumps turned into no-ops. */
-function withoutJump(name, stepName) {
+function withoutJump(name: ScenarioName, stepName: string) {
   const original = scenarios[name];
   return {
     ...original,
-    steps(options) {
-      return original.steps(options).map((def) => {
+    steps(options: any) {
+      return original.steps(options).map((def: any) => {
         if (def.name !== stepName) return def;
         return {
           ...def,
-          run(ctx) {
+          run(ctx: any) {
             const noJumpKit = Object.create(ctx.kit, {
               advance: {
                 value: async () => ({ ...ctx.clock, jumps: 0 }),
@@ -580,7 +580,7 @@ function withoutJump(name, stepName) {
   };
 }
 
-const JUMPS_THAT_MATTER = [
+const JUMPS_THAT_MATTER: [ScenarioName, string][] = [
   ['trial-converts', 'trial-ended'],
   ['trial-converts', 'renewed'],
   ['trial-canceled', 'trial-ended'],
@@ -596,21 +596,21 @@ for (const [name, stepName] of JUMPS_THAT_MATTER) {
       assert.equal(err.step.name, stepName);
       return true;
     });
-    assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+    assert.ok(stripe.calls.some((c: any) => c.name === 'testClocks.del'));
   });
 }
 
 test('dispute: when no dispute shows up in time, the clock moves a day and the search runs again', async () => {
   const { seen, stripe } = await run('dispute', {}, { disputeAfterSeconds: 3600 });
   assert.deepEqual(names(seen), ['setup', 'dispute-opened']);
-  const advances = stripe.calls.filter((c) => c.name === 'testClocks.advance').map((c) => c.args.frozen_time);
+  const advances = stripe.calls.filter((c: any) => c.name === 'testClocks.advance').map((c: any) => c.args.frozen_time);
   assert.deepEqual(advances, [T0 + DAY]);
   assert.equal(seen[1].step.frozenTime, T0 + DAY);
   assert.equal(seen[1].data.dispute.reason, 'fraudulent');
   assert.equal(seen[1].data.disputeFallback, true);
   // the first search ran for the whole disputeTimeoutMs before giving up
-  const listsBeforeAdvance = stripe.calls.findIndex((c) => c.name === 'testClocks.advance');
-  assert.ok(stripe.calls.slice(0, listsBeforeAdvance).filter((c) => c.name === 'charges.list').length > 1);
+  const listsBeforeAdvance = stripe.calls.findIndex((c: any) => c.name === 'testClocks.advance');
+  assert.ok(stripe.calls.slice(0, listsBeforeAdvance).filter((c: any) => c.name === 'charges.list').length > 1);
 });
 
 test('dispute: with no dispute even after the extra day, the step fails and cleans up', async () => {
@@ -620,17 +620,17 @@ test('dispute: with no dispute even after the extra day, the step fails and clea
     assert.match(err.message, /a dispute on a charge/);
     return true;
   });
-  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+  assert.ok(stripe.calls.some((c: any) => c.name === 'testClocks.del'));
 });
 
 test('dispute: by default the dispute is found without moving the clock', async () => {
   const { stripe } = await run('dispute');
-  assert.equal(stripe.calls.filter((c) => c.name === 'testClocks.advance').length, 0);
+  assert.equal(stripe.calls.filter((c: any) => c.name === 'testClocks.advance').length, 0);
 });
 
 test('dispute: the one day fallback is reported as a notice', async () => {
   const { kit } = makeKit({ disputeAfterSeconds: 3600 });
-  const events = [];
+  const events: any[] = [];
   const result = await runScenario('dispute', { kit, startTime: T0, onProgress: (e) => events.push(e) });
   assert.equal(result.notices.length, 1);
   assert.equal(result.notices[0].step, 'dispute-opened');

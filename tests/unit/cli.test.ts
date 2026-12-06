@@ -1,12 +1,13 @@
-'use strict';
-
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const { main } = require('../../lib/cli');
-const { makeKit } = require('../helpers/fake-stripe');
+import test = require('node:test');
+import assert = require('node:assert/strict');
+import { main, USAGE } from '../../dist/lib/cli';
+import { makeKit } from '../helpers/fake-stripe';
+import { runScenario } from '../../dist/lib/runner';
+import { EventEmitter } from 'node:events';
+import { PassThrough, Readable } from 'node:stream';
 
 function sink() {
-  return { text: '', write(s) { this.text += s; } };
+  return { text: '', write(s: any) { this.text += s; } };
 }
 
 test('list prints every scenario', async () => {
@@ -19,7 +20,7 @@ test('list prints every scenario', async () => {
 });
 
 test('run maps flags to scenario options', async () => {
-  let got;
+  let got: any;
   const code = await main(
     ['run', 'trial-canceled', '--price', 'price_x', '--trial-days', '14', '--immediate', '--keep', '--timeout', '30', '--start', '2026-03-01T00:00:00Z'],
     {
@@ -82,7 +83,6 @@ test('unknown commands and missing scenario names exit 2', async () => {
 });
 
 test('sweep removes leftovers from earlier runs and reports them', async () => {
-  const { runScenario } = require('../../lib/runner');
   const { kit, stripe } = makeKit();
   const left = await runScenario('trial-converts', { kit, startTime: Date.UTC(2026, 0, 1) / 1000, keep: true });
   const out = sink();
@@ -94,7 +94,7 @@ test('sweep removes leftovers from earlier runs and reports them', async () => {
 });
 
 test('sweep --dry-run --json --older-than passes options and prints JSON', async () => {
-  let got;
+  let got: any;
   const out = sink();
   const code = await main(['sweep', '--dry-run', '--json', '--older-than', '90'], {
     env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
@@ -113,12 +113,12 @@ test('sweep --dry-run --json --older-than passes options and prints JSON', async
 });
 
 test('sweep defaults to --older-than 60, and --older-than 0 sweeps everything', async () => {
-  const seen = [];
+  const seen: any[] = [];
   const io = {
     env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
     stdout: sink(),
     stderr: sink(),
-    sweep: async (options) => {
+    sweep: async (options: any) => {
       seen.push(options.olderThanSeconds);
       return { dryRun: false, clocks: [], prices: [], products: [], errors: [] };
     },
@@ -129,7 +129,6 @@ test('sweep defaults to --older-than 60, and --older-than 0 sweeps everything', 
 });
 
 test('sweep with no --older-than leaves a run that just started alone', async () => {
-  const { runScenario } = require('../../lib/runner');
   const { kit, stripe } = makeKit();
   const running = await runScenario('trial-converts', { kit, startTime: Date.UTC(2026, 0, 1) / 1000, keep: true });
   const out = sink();
@@ -139,7 +138,6 @@ test('sweep with no --older-than leaves a run that just started alone', async ()
 });
 
 test('the sweep help text gives the default and the way to sweep everything', () => {
-  const { USAGE } = require('../../lib/cli');
   assert.match(USAGE, /\(default 60\)/);
   assert.match(USAGE, /--older-than 0 sweeps everything/);
 });
@@ -160,9 +158,8 @@ test('sweep exits 1 when something could not be removed, and 2 on a bad --older-
   assert.equal(await main(['sweep'], { env: { STRIPE_TEST_SECRET_KEY: 'sk_live_x' }, stdout: sink(), stderr: sink() }), 1);
 });
 
-const { EventEmitter } = require('node:events');
 
-function interruptedRun(signalName, { at = 'testClocks.advance', args = ['run', 'trial-converts', '--start', '2026-01-01T00:00:00Z'] } = {}) {
+function interruptedRun(signalName: any, { at = 'testClocks.advance', args = ['run', 'trial-converts', '--start', '2026-01-01T00:00:00Z'] } = {}) {
   const proc = new EventEmitter();
   let fired = false;
   const { kit, stripe } = makeKit({
@@ -179,7 +176,7 @@ function interruptedRun(signalName, { at = 'testClocks.advance', args = ['run', 
   });
   const out = sink();
   const err = sink();
-  const exits = [];
+  const exits: any[] = [];
   const done = main(args, {
     env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
     stdout: out,
@@ -195,9 +192,9 @@ for (const signalName of ['SIGINT', 'SIGTERM']) {
   test(`${signalName} mid advance stops the run, deletes the clock, archives the price and exits 130`, async () => {
     const { done, stripe, err, proc } = interruptedRun(signalName);
     assert.equal(await done, 130);
-    const names = stripe.calls.map((c) => c.name);
+    const names = stripe.calls.map((c: any) => c.name);
     // the advance in flight was waited out, then the clock deleted
-    assert.equal(names.filter((n) => n === 'testClocks.advance').length, 1);
+    assert.equal(names.filter((n: any) => n === 'testClocks.advance').length, 1);
     assert.ok(names.includes('testClocks.del'));
     assert.ok(names.includes('prices.update'));
     assert.match(err.text, new RegExp(`Received ${signalName}`));
@@ -210,7 +207,7 @@ for (const signalName of ['SIGINT', 'SIGTERM']) {
 
 test('a second signal exits at once with 130', async () => {
   const proc = new EventEmitter();
-  const exits = [];
+  const exits: any[] = [];
   const err = sink();
   let release;
   const done = main(['run', 'trial-converts'], {
@@ -222,7 +219,7 @@ test('a second signal exits at once with 130', async () => {
     runScenario: (name, options) =>
       new Promise((resolve, reject) => {
         // a cleanup that hangs
-        options.signal.addEventListener('abort', () => {
+        options.signal!.addEventListener('abort', () => {
           release = () => reject(new Error('aborted'));
         });
       }),
@@ -231,12 +228,11 @@ test('a second signal exits at once with 130', async () => {
   proc.emit('SIGINT');
   assert.deepEqual(exits, [130]);
   assert.match(err.text, /sweep/);
-  release();
+  release!();
   assert.equal(await done, 130);
 });
 
 test('runScenario stops waiting on onStep when the signal fires, then cleans up', async () => {
-  const { runScenario } = require('../../lib/runner');
   const { kit, stripe } = makeKit();
   const controller = new AbortController();
   await assert.rejects(
@@ -251,11 +247,10 @@ test('runScenario stops waiting on onStep when the signal fires, then cleans up'
     }),
     /stop/
   );
-  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
-  assert.ok(!stripe.calls.some((c) => c.name === 'testClocks.advance'));
+  assert.ok(stripe.calls.some((c: any) => c.name === 'testClocks.del'));
+  assert.ok(!stripe.calls.some((c: any) => c.name === 'testClocks.advance'));
 });
 
-const { PassThrough, Readable } = require('node:stream');
 
 function ttyInput() {
   const input = new PassThrough();
@@ -269,7 +264,7 @@ test('--pause waits for Enter after each step', async () => {
   let prompts = 0;
   const out = {
     text: '',
-    write(s) {
+    write(s: any) {
       this.text += s;
       if (s.includes('Press Enter')) {
         prompts += 1;
@@ -287,7 +282,7 @@ test('--pause waits for Enter after each step', async () => {
   });
   assert.equal(code, 0);
   assert.equal(prompts, 4);
-  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+  assert.ok(stripe.calls.some((c: any) => c.name === 'testClocks.del'));
 });
 
 test('--pause with input that closes stops the run, cleans up and exits 1', async () => {
@@ -304,10 +299,10 @@ test('--pause with input that closes stops the run, cleans up and exits 1', asyn
   });
   assert.equal(code, 1);
   assert.match(err.text, /Input closed/);
-  const names = stripe.calls.map((c) => c.name);
+  const names = stripe.calls.map((c: any) => c.name);
   assert.ok(names.includes('testClocks.del'));
   assert.ok(names.includes('prices.update'));
-  assert.equal(names.filter((n) => n === 'testClocks.advance').length, 0);
+  assert.equal(names.filter((n: any) => n === 'testClocks.advance').length, 0);
 });
 
 test('--pause is refused with exit 2 when stdin is not a terminal', async () => {
@@ -333,7 +328,7 @@ test('Ctrl+C while paused aborts the run and exits 130', async () => {
   const stdin = ttyInput();
   const proc = new EventEmitter();
   const out = {
-    write(s) {
+    write(s: any) {
       if (s.includes('Press Enter')) setImmediate(() => proc.emit('SIGINT'));
     },
   };
@@ -346,7 +341,7 @@ test('Ctrl+C while paused aborts the run and exits 130', async () => {
     process: proc,
   });
   assert.equal(code, 130);
-  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+  assert.ok(stripe.calls.some((c: any) => c.name === 'testClocks.del'));
 });
 
 const BAD_FLAGS = [
@@ -406,7 +401,7 @@ test('run --json prints the result as JSON and nothing else', async () => {
   const result = JSON.parse(out.text);
   assert.equal(result.scenario, 'trial-canceled');
   assert.equal(result.cleanedUp, true);
-  assert.deepEqual(result.timeline.map((t) => t.name), ['setup', 'cancel-requested', 'trial-ended']);
+  assert.deepEqual(result.timeline.map((t: any) => t.name), ['setup', 'cancel-requested', 'trial-ended']);
   assert.match(result.ids.clockId, /^clock_/);
   assert.doesNotMatch(out.text, /sk_test/);
 });
@@ -421,13 +416,13 @@ test('run --evidence closes the dispute with that evidence', async () => {
     kit,
   });
   assert.equal(code, 0);
-  assert.deepEqual(JSON.parse(out.text).timeline.map((t) => t.name), ['setup', 'dispute-opened', 'dispute-closed']);
-  const update = stripe.calls.find((c) => c.name === 'disputes.update');
+  assert.deepEqual(JSON.parse(out.text).timeline.map((t: any) => t.name), ['setup', 'dispute-opened', 'dispute-closed']);
+  const update = stripe.calls.find((c: any) => c.name === 'disputes.update');
   assert.equal(update.args.evidence.uncategorized_text, 'losing_evidence');
 });
 
 test('run maps the renewal-fails flags to retryDays, dunningDays and finalStatus', async () => {
-  let got;
+  let got: any;
   const code = await main(
     ['run', 'renewal-fails', '--retry-days', '7', '--dunning-days', '45', '--final-status', 'past_due, unpaid,past_due'],
     {

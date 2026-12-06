@@ -1,9 +1,7 @@
-'use strict';
-
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const { pollUntil, createKit, TimeoutError } = require('../../lib/kit');
-const { fakeTime, createFakeStripe, TEST_KEY, makeKit } = require('../helpers/fake-stripe');
+import test = require('node:test');
+import assert = require('node:assert/strict');
+import { pollUntil, createKit, TimeoutError } from '../../dist/lib/kit';
+import { fakeTime, createFakeStripe, TEST_KEY, makeKit } from '../helpers/fake-stripe';
 
 test('pollUntil times out with the default timeout when none is given', async () => {
   const time = fakeTime();
@@ -38,8 +36,8 @@ for (const [label, value] of [['NaN', NaN], ['Infinity', Infinity], ['zero', 0],
       called = true;
       return true;
     };
-    await assert.rejects(pollUntil(check, { timeoutMs: value }), RangeError);
-    await assert.rejects(pollUntil(check, { intervalMs: value }), RangeError);
+    await assert.rejects(pollUntil(check, { timeoutMs: value as number }), RangeError);
+    await assert.rejects(pollUntil(check, { intervalMs: value as number }), RangeError);
     assert.equal(called, false);
   });
 }

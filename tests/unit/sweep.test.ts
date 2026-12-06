@@ -1,11 +1,11 @@
-'use strict';
-
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const { runScenario, sweep } = require('../../lib/runner');
-const { CLOCK_NAME_PREFIX, CREATED_BY, createKit } = require('../../lib/kit');
-const { TestModeRequiredError } = require('../../lib/guard');
-const { makeKit, createFakeStripe } = require('../helpers/fake-stripe');
+import test = require('node:test');
+import assert = require('node:assert/strict');
+import { runScenario, sweep } from '../../dist/lib/runner';
+import { CLOCK_NAME_PREFIX, CREATED_BY, createKit } from '../../dist/lib/kit';
+import { TestModeRequiredError } from '../../dist/lib/guard';
+import { makeKit, createFakeStripe } from '../helpers/fake-stripe';
+import fs = require('node:fs');
+import path = require('node:path');
 
 const T0 = Date.UTC(2026, 0, 1) / 1000;
 const HOUR_MS = 3600 * 1000;
@@ -13,7 +13,7 @@ const HOUR_MS = 3600 * 1000;
 test('everything the kit creates is tagged', async () => {
   const { kit, stripe } = makeKit();
   await runScenario('trial-converts', { kit, startTime: T0, keep: true, customerMetadata: { created_by: 'someone else', userId: 'u1' } });
-  const args = (name) => stripe.calls.find((c) => c.name === name).args;
+  const args = (name: any) => stripe.calls.find((c: any) => c.name === name).args;
   assert.ok(args('testClocks.create').name.startsWith(CLOCK_NAME_PREFIX));
   assert.equal(args('customers.create').metadata.created_by, CREATED_BY);
   assert.equal(args('customers.create').metadata.userId, 'u1');
@@ -56,7 +56,7 @@ test('sweep with dryRun lists without changing anything', async () => {
   const result = await kit.sweep({ olderThanSeconds: 0, dryRun: true });
   assert.equal(result.dryRun, true);
   assert.deepEqual(result.clocks, [run.ids.clockId]);
-  assert.ok(!stripe.calls.some((c) => ['testClocks.del', 'prices.update', 'products.update'].includes(c.name)));
+  assert.ok(!stripe.calls.some((c: any) => ['testClocks.del', 'prices.update', 'products.update'].includes(c.name)));
 });
 
 test('sweep leaves objects newer than olderThanSeconds alone', async () => {
@@ -77,7 +77,7 @@ test('sweep pages through long lists', async () => {
   const clock = await kit.createClock(T0);
   const result = await kit.sweep({ olderThanSeconds: 0, dryRun: true });
   assert.deepEqual(result.clocks, [clock.clockId]);
-  assert.equal(stripe.calls.filter((c) => c.name === 'testClocks.list' && c.args.limit === 100).length, 3);
+  assert.equal(stripe.calls.filter((c: any) => c.name === 'testClocks.list' && c.args.limit === 100).length, 3);
 });
 
 test('sweep collects errors and carries on', async () => {
@@ -94,7 +94,7 @@ test('the sweep function refuses a live key and a client that fails the probe', 
   await assert.rejects(sweep({ apiKey: 'sk_live_x' }), TestModeRequiredError);
   const stripe = createFakeStripe({ liveKey: true });
   await assert.rejects(sweep({ apiKey: 'sk_test_x', client: stripe }), TestModeRequiredError);
-  assert.deepEqual(stripe.calls.map((c) => c.name), ['testClocks.list']);
+  assert.deepEqual(stripe.calls.map((c: any) => c.name), ['testClocks.list']);
   const ok = createFakeStripe();
   const result = await sweep({ kit: createKit({ apiKey: 'sk_test_x', client: ok }) });
   assert.deepEqual(result.clocks, []);
@@ -139,10 +139,8 @@ test('an object with no created time is only swept with olderThanSeconds: 0', as
 });
 
 test('the integration workflow sweeps only what is older than 30 minutes', () => {
-  const fs = require('node:fs');
-  const path = require('node:path');
   const workflow = fs.readFileSync(path.join(__dirname, '../../.github/workflows/integration.yml'), 'utf8');
-  const sweeps = workflow.split('\n').filter((line) => /stripe-clock-scenarios\.js sweep/.test(line));
+  const sweeps = workflow.split('\n').filter((line: any) => /stripe-clock-scenarios\.js sweep/.test(line));
   assert.equal(sweeps.length, 1);
   assert.match(sweeps[0], /sweep --older-than 30\s*$/);
 });

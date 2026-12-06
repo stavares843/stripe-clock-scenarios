@@ -1,0 +1,11 @@
+{
+  // Tests compile against the built dist/*.d.ts into build-tests/, a sibling of tests/,
+  // so their relative paths to dist/ and package.json hold in both places.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "tests",
+    "outDir": "build-tests",
+    "declaration": false
+  },
+  "include": ["src/node-globals.d.ts", "tests/**/*.ts"]
+}
