@@ -194,3 +194,30 @@ test('cleanup treats an already deleted clock as done', async () => {
   const again = await kit.cleanup(clock);
   assert.equal(again.alreadyGone, true);
 });
+
+test('cleanup waits for an advancing clock to be ready before deleting it', async () => {
+  const { kit, stripe } = makeKit({ readyAfter: 3, staleReads: 0 });
+  const clock = await kit.createClock(T0);
+  await stripe.testHelpers.testClocks.advance(clock.clockId, { frozen_time: T0 + DAY });
+  const done = await kit.cleanup(clock);
+  assert.deepEqual(done, { clockId: clock.clockId, deleted: true });
+  assert.equal(stripe.calls.filter((c) => c.name === 'testClocks.del').length, 1);
+});
+
+test('cleanup retries a failed delete', async () => {
+  let failures = 2;
+  const { kit, stripe } = makeKit({
+    fail: { 'testClocks.del': () => (failures-- > 0 ? new Error('lock timeout') : null) },
+  });
+  const clock = await kit.createClock(T0);
+  const done = await kit.cleanup(clock);
+  assert.equal(done.deleted, true);
+  assert.equal(stripe.calls.filter((c) => c.name === 'testClocks.del').length, 3);
+});
+
+test('cleanup gives up after three failed deletes and throws the last error', async () => {
+  const { kit, stripe } = makeKit({ fail: { 'testClocks.del': new Error('network down') } });
+  const clock = await kit.createClock(T0);
+  await assert.rejects(kit.cleanup(clock), /network down/);
+  assert.equal(stripe.calls.filter((c) => c.name === 'testClocks.del').length, 3);
+});

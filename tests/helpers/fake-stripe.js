@@ -167,6 +167,9 @@ function createFakeStripe(config = {}) {
           record('testClocks.del', id);
           const clock = state.clocks.get(id);
           if (!clock || clock.deleted) throw stripeError('No such test clock', { code: 'resource_missing', statusCode: 404 });
+          if (clock.status === 'advancing' && config.allowDeleteWhileAdvancing !== true) {
+            throw stripeError('This test clock is advancing and cannot be deleted yet.', { statusCode: 400 });
+          }
           clock.deleted = true;
           return { id, deleted: true };
         },

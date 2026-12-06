@@ -275,7 +275,7 @@ try {
 | `waitForSubscriptionStatus(sub, status or [statuses], { timeoutMs })` | Polls Stripe until the subscription reaches one of the statuses. |
 | `findDispute(customer, { timeoutMs })` | Polls the customer's charges until one has a dispute. |
 | `ensurePrice({ price } or { unitAmount, currency, interval, productName })` | Uses your price, or creates a throwaway one. |
-| `cleanup(clock)` | Deletes the clock, which deletes its customers and cancels their subscriptions. A clock that is already gone counts as done. |
+| `cleanup(clock, { timeoutMs })` | Deletes the clock, which deletes its customers and cancels their subscriptions. A clock that is still advancing gets up to `timeoutMs` (default 30 seconds) to become ready first, and a failed delete is retried twice. A clock that is already gone counts as done. |
 | `pollUntil(fn, { timeoutMs, intervalMs })` | Generic poller, also exported on its own. |
 
 Useful Stripe test tokens: `pm_card_visa` (works), `pm_card_chargeCustomerFail`
