@@ -127,9 +127,14 @@ onStep: async ({ step, clock, customer, subscription, stripe, ids, data }) => {}
 | `stripe` | The Stripe client, for any extra checks. |
 | `ids` | `{ priceId, clockId, customerId, subscriptionId }`. |
 | `data` | Scenario specific extras, such as `data.dispute`. |
+| `signal` | The `signal` you passed to `runScenario`, if any. |
 
 If `onStep` throws, the scenario stops, the clock is deleted, and the error is
 rethrown as a `ScenarioStepError` whose `cause` is your error.
+
+To stop a run from outside, pass an `AbortSignal` as `signal`. Once it fires,
+the run stops at its next wait (a clock advance, a status poll, or your
+`onStep`), and the clock is still deleted before the error is thrown.
 
 ## Webhooks
 
@@ -228,6 +233,10 @@ npx stripe-clock-scenarios sweep
 | `--pause` | Wait for Enter after each step, so you can click around your app at each point in time. |
 | `--keep` | Do not delete the clock at the end. |
 | `--json` | Print the result as JSON. |
+
+Ctrl+C (SIGINT) or SIGTERM stops the run at its next wait, deletes the clock,
+archives a throwaway price, and exits with code 130. A second Ctrl+C exits at
+once; run `stripe-clock-scenarios sweep` afterwards to remove what was left.
 
 The CLI reads the key only from `STRIPE_TEST_SECRET_KEY`. There is no flag for
 it, so it does not end up in your shell history.

@@ -127,3 +127,98 @@ test('sweep exits 1 when something could not be removed, and 2 on a bad --older-
   }
   assert.equal(await main(['sweep'], { env: { STRIPE_TEST_SECRET_KEY: 'sk_live_x' }, stdout: sink(), stderr: sink() }), 1);
 });
+
+const { EventEmitter } = require('node:events');
+
+function interruptedRun(signalName, { at = 'testClocks.advance', args = ['run', 'trial-converts', '--start', '2026-01-01T00:00:00Z'] } = {}) {
+  const proc = new EventEmitter();
+  let fired = false;
+  const { kit, stripe } = makeKit({
+    staleReads: 0,
+    fail: {
+      [at]: () => {
+        if (!fired) {
+          fired = true;
+          proc.emit(signalName);
+        }
+        return null;
+      },
+    },
+  });
+  const out = sink();
+  const err = sink();
+  const exits = [];
+  const done = main(args, {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: out,
+    stderr: err,
+    kit,
+    process: proc,
+    exit: (code) => exits.push(code),
+  });
+  return { done, stripe, out, err, proc, exits };
+}
+
+for (const signalName of ['SIGINT', 'SIGTERM']) {
+  test(`${signalName} mid advance stops the run, deletes the clock, archives the price and exits 130`, async () => {
+    const { done, stripe, err, proc } = interruptedRun(signalName);
+    assert.equal(await done, 130);
+    const names = stripe.calls.map((c) => c.name);
+    // the advance in flight was waited out, then the clock deleted
+    assert.equal(names.filter((n) => n === 'testClocks.advance').length, 1);
+    assert.ok(names.includes('testClocks.del'));
+    assert.ok(names.includes('prices.update'));
+    assert.match(err.text, new RegExp(`Received ${signalName}`));
+    assert.match(err.text, /Cleaned up/);
+    // listeners are removed once main returns
+    assert.equal(proc.listenerCount('SIGINT'), 0);
+    assert.equal(proc.listenerCount('SIGTERM'), 0);
+  });
+}
+
+test('a second signal exits at once with 130', async () => {
+  const proc = new EventEmitter();
+  const exits = [];
+  const err = sink();
+  let release;
+  const done = main(['run', 'trial-converts'], {
+    env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
+    stdout: sink(),
+    stderr: err,
+    process: proc,
+    exit: (code) => exits.push(code),
+    runScenario: (name, options) =>
+      new Promise((resolve, reject) => {
+        // a cleanup that hangs
+        options.signal.addEventListener('abort', () => {
+          release = () => reject(new Error('aborted'));
+        });
+      }),
+  });
+  proc.emit('SIGINT');
+  proc.emit('SIGINT');
+  assert.deepEqual(exits, [130]);
+  assert.match(err.text, /sweep/);
+  release();
+  assert.equal(await done, 130);
+});
+
+test('runScenario stops waiting on onStep when the signal fires, then cleans up', async () => {
+  const { runScenario } = require('../../lib/runner');
+  const { kit, stripe } = makeKit();
+  const controller = new AbortController();
+  await assert.rejects(
+    runScenario('trial-converts', {
+      kit,
+      startTime: Date.UTC(2026, 0, 1) / 1000,
+      signal: controller.signal,
+      onStep: () => {
+        controller.abort(new Error('stop'));
+        return new Promise(() => {}); // never settles
+      },
+    }),
+    /stop/
+  );
+  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+  assert.ok(!stripe.calls.some((c) => c.name === 'testClocks.advance'));
+});
