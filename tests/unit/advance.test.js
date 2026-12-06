@@ -18,12 +18,13 @@ test('advance calls Stripe once and polls until the clock is ready', async () =>
   assert.equal(result.jumps, 1);
   const names = stripe.calls.map((c) => c.name);
   assert.equal(names.filter((n) => n === 'testClocks.advance').length, 1);
-  // one retrieve before advancing, then 3 while advancing and 1 that sees ready
-  assert.equal(names.filter((n) => n === 'testClocks.retrieve').length, 5);
+  // one retrieve before advancing, one stale "ready" read at the old time,
+  // 3 while advancing and 1 that sees ready
+  assert.equal(names.filter((n) => n === 'testClocks.retrieve').length, 6);
 });
 
 test('advance sleeps between polls using the configured interval', async () => {
-  const { kit, time } = makeKit({ readyAfter: 4 }, { pollIntervalMs: 500 });
+  const { kit, time } = makeKit({ readyAfter: 4, staleReads: 0 }, { pollIntervalMs: 500 });
   const clock = await kit.createClock(T0);
   const before = time.now();
   await kit.advance(clock, T0 + DAY);
@@ -81,11 +82,34 @@ test('maxStepSeconds splits a long jump into several advances, each waited on', 
 });
 
 test('advance waits for a clock that is still advancing before jumping again', async () => {
-  const { kit, stripe } = makeKit({ readyAfter: 2 });
+  const { kit, stripe } = makeKit({ readyAfter: 2, staleReads: 0 });
   const clock = await kit.createClock(T0);
   await stripe.testHelpers.testClocks.advance(clock.clockId, { frozen_time: T0 + DAY });
+  // Stripe refuses a second advance while the first is running.
+  await assert.rejects(stripe.testHelpers.testClocks.advance(clock.clockId, { frozen_time: T0 + 2 * DAY }), /advancing/);
   const r = await kit.advance(clock, T0 + 2 * DAY);
   assert.equal(r.frozenTime, T0 + 2 * DAY);
+  assert.equal(stripe.calls.filter((c) => c.name === 'testClocks.advance').length, 3);
+});
+
+test('a ready read that still shows the old time is not taken as the end of the advance', async () => {
+  const { kit, stripe } = makeKit({ readyAfter: 1, staleReads: 3 });
+  const clock = await kit.createClock(T0);
+  const r = await kit.advance(clock, T0 + DAY);
+  assert.equal(r.frozenTime, T0 + DAY);
+  assert.equal(r.clock.frozen_time, T0 + DAY);
+  // the clock really is ready afterwards, so a second advance is accepted
+  await kit.advance(clock, T0 + 2 * DAY);
+  assert.equal(stripe.calls.filter((c) => c.name === 'testClocks.advance').length, 2);
+});
+
+test('the clock keeps its old frozen_time until the advance is done', async () => {
+  const { kit, stripe } = makeKit({ readyAfter: 2, staleReads: 0 });
+  const clock = await kit.createClock(T0);
+  await stripe.testHelpers.testClocks.advance(clock.clockId, { frozen_time: T0 + DAY });
+  const mid = await stripe.testHelpers.testClocks.retrieve(clock.clockId);
+  assert.equal(mid.status, 'advancing');
+  assert.equal(mid.frozen_time, T0);
 });
 
 test('waitForSubscriptionStatus resolves on any of the expected statuses', async () => {

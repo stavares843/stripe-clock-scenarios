@@ -25,6 +25,7 @@ function createFakeStripe(config = {}) {
     seq: 0,
   };
   const readyAfter = config.readyAfter == null ? 2 : config.readyAfter;
+  const staleReads = config.staleReads == null ? 1 : config.staleReads;
   const nextId = (prefix) => `${prefix}_${++state.seq}`;
 
   function record(name, args) {
@@ -38,6 +39,11 @@ function createFakeStripe(config = {}) {
         throw failure;
       }
     }
+  }
+
+  function publicClock(clock) {
+    const { id, object, livemode, frozen_time, status, name, created } = clock;
+    return { id, object, livemode, frozen_time, status, name, created };
   }
 
   function clockOfCustomer(customerId) {
@@ -97,7 +103,7 @@ function createFakeStripe(config = {}) {
           if (config.liveKey) {
             throw stripeError('Test clocks are only available in test mode.', { statusCode: 400, type: 'StripeInvalidRequestError' });
           }
-          const data = [...state.clocks.values()].filter((c) => !c.deleted).map((c) => ({ ...c }));
+          const data = [...state.clocks.values()].filter((c) => !c.deleted).map(publicClock);
           return { object: 'list', data: data.slice(0, (params && params.limit) || 10), has_more: false };
         },
         async create(params) {
@@ -110,31 +116,52 @@ function createFakeStripe(config = {}) {
             status: 'ready',
             name: params.name,
             pending: 0,
+            staleReads: 0,
           };
           state.clocks.set(clock.id, clock);
-          return { ...clock };
+          return publicClock(clock);
         },
         async retrieve(id) {
           record('testClocks.retrieve', id);
           const clock = state.clocks.get(id);
           if (!clock || clock.deleted) throw stripeError('No such test clock', { code: 'resource_missing', statusCode: 404 });
-          if (clock.status === 'advancing' && !config.neverReady) {
-            clock.pending -= 1;
-            if (clock.pending < 0) clock.status = config.clockFailure ? 'internal_failure' : 'ready';
+          if (clock.status === 'advancing') {
+            // Right after an advance call a read can still show the old,
+            // ready clock. The kit must not take that as the advance being done.
+            if (clock.staleReads > 0) {
+              clock.staleReads -= 1;
+              return { ...publicClock(clock), status: 'ready' };
+            }
+            if (!config.neverReady) {
+              clock.pending -= 1;
+              if (clock.pending < 0) {
+                if (config.clockFailure) {
+                  clock.status = 'internal_failure';
+                } else {
+                  clock.status = 'ready';
+                  clock.frozen_time = clock.target;
+                }
+              }
+            }
           }
-          return { ...clock };
+          return publicClock(clock);
         },
         async advance(id, params) {
           record('testClocks.advance', { id, ...params });
           const clock = state.clocks.get(id);
+          if (clock.status === 'advancing') {
+            throw stripeError('This test clock is advancing. Wait until it is ready.', { statusCode: 400 });
+          }
           if (params.frozen_time < clock.frozen_time) throw stripeError('cannot move backwards');
           if (config.maxAdvanceSeconds && params.frozen_time - clock.frozen_time > config.maxAdvanceSeconds) {
             throw stripeError('advance exceeds two intervals');
           }
-          clock.frozen_time = params.frozen_time;
+          // frozen_time only moves once the clock is ready again.
+          clock.target = params.frozen_time;
           clock.status = 'advancing';
           clock.pending = readyAfter;
-          return { ...clock };
+          clock.staleReads = staleReads;
+          return { ...publicClock(clock), status: 'advancing' };
         },
         async del(id) {
           record('testClocks.del', id);
