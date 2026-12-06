@@ -7,9 +7,16 @@
 //
 // Billing is derived from the clock's frozen_time on every read: an invoice
 // at subscription creation, one at the trial end, one per 30 day period after
-// that. A charge on pm_card_chargeCustomerFail fails and is retried every
-// RETRY_EVERY (or config.retryEvery) until DUNNING has passed, then the
-// subscription ends.
+// that (config.periodDays changes the length). A charge on
+// pm_card_chargeCustomerFail fails and is retried every RETRY_EVERY (or
+// config.retryEvery) until DUNNING has passed, then the subscription ends.
+//
+// Each invoice attempt that is really charged has a charge on the invoice's
+// PaymentIntent (pi_<invoice id>), which invoicePayments.list points to, as in
+// API versions from 2025-03-31 on. config.legacyInvoiceApi drops
+// invoicePayments and puts payment_intent on the invoice instead, the older
+// shape. config.retriesNotCharged counts retries in attempt_count without
+// charging them, which Stripe does when there is no new payment method to try.
 
 const DAY = 86400;
 const PERIOD = 30 * DAY;
@@ -36,6 +43,7 @@ function createFakeStripe(config = {}) {
     idempotent: new Map(),
     seq: 0,
   };
+  const period = config.periodDays ? config.periodDays * DAY : PERIOD;
   const readyAfter = config.readyAfter == null ? 2 : config.readyAfter;
   const staleReads = config.staleReads == null ? 1 : config.staleReads;
   const retryEvery = config.retryEvery || RETRY_EVERY;
@@ -105,7 +113,7 @@ function createFakeStripe(config = {}) {
   function periodEndAt(sub, t) {
     const anchor = sub.trial_end || sub.start;
     if (t < anchor) return anchor;
-    return anchor + (Math.floor((t - anchor) / PERIOD) + 1) * PERIOD;
+    return anchor + (Math.floor((t - anchor) / period) + 1) * period;
   }
 
   /** The customer's default card at clock time `at` (the last one set at or before it). */
@@ -130,10 +138,10 @@ function createFakeStripe(config = {}) {
     }
     const boundaries = [];
     if (sub.trial_end) boundaries.push(sub.trial_end);
-    let next = sub.trial_end ? sub.trial_end + PERIOD : sub.start + PERIOD;
+    let next = sub.trial_end ? sub.trial_end + period : sub.start + period;
     while (next <= t) {
       boundaries.push(next);
-      next += PERIOD;
+      next += period;
     }
     for (const b of boundaries) {
       if (b > t) break;
@@ -149,13 +157,13 @@ function createFakeStripe(config = {}) {
         created: b,
         billing_reason: 'subscription_cycle',
         amount_due: AMOUNT,
-        attempts: [{ at: b, token, ok: token !== FAILING }],
+        attempts: [{ at: b, token, ok: token !== FAILING, charged: true }],
       };
       invoices.push(invoice);
       if (token === FAILING) {
         for (let r = b + retryEvery; r <= b + DUNNING && r <= t; r += retryEvery) {
           const retryToken = tokenAt(customer, r);
-          invoice.attempts.push({ at: r, token: retryToken, ok: retryToken !== FAILING });
+          invoice.attempts.push({ at: r, token: retryToken, ok: retryToken !== FAILING, charged: !config.retriesNotCharged });
           if (retryToken !== FAILING) break;
         }
         const paid = invoice.attempts.some((a) => a.ok);
@@ -176,6 +184,7 @@ function createFakeStripe(config = {}) {
       const after = invoice.attempts[invoice.attempts.length - 1].at + retryEvery;
       if (after <= invoice.created + DUNNING && after > t) nextAttempt = after;
     }
+    if (config.nextPaymentAttempt) nextAttempt = config.nextPaymentAttempt(nextAttempt, { invoice, t });
     return {
       id: invoice.id,
       object: 'invoice',
@@ -185,8 +194,10 @@ function createFakeStripe(config = {}) {
       created: invoice.created,
       billing_reason: invoice.billing_reason,
       amount_due: invoice.amount_due,
+      amount_paid: paid ? invoice.amount_due : 0,
       status: paid ? 'paid' : 'open',
       attempt_count: invoice.attempts.length,
+      ...(config.legacyInvoiceApi && invoice.attempts.length ? { payment_intent: `pi_${invoice.id}` } : {}),
       ...(config.hideNextPaymentAttempt ? {} : { next_payment_attempt: nextAttempt }),
     };
   }
@@ -198,7 +209,7 @@ function createFakeStripe(config = {}) {
     if (endedAt != null && t >= endedAt) return endStatus;
     if (sub.trial_end && t < sub.trial_end) return 'trialing';
     const latest = invoiceView(sub, invoices[invoices.length - 1], t);
-    if (latest.status === 'open') return 'past_due';
+    if (latest.status === 'open') return config.failedStatus || 'past_due';
     return 'active';
   }
 
@@ -221,21 +232,23 @@ function createFakeStripe(config = {}) {
     };
   }
 
-  /** Every charge attempt on the customer's invoices, at the clock's current time. */
+  /** Every charge on the customer's invoices (or everyone's), at the clock's current time. */
   function chargesFor(customerId) {
     const charges = [];
     for (const sub of state.subs.values()) {
-      if (sub.customer !== customerId) continue;
+      if (customerId !== undefined && sub.customer !== customerId) continue;
       const t = nowFor(sub);
       for (const invoice of billing(sub, t).invoices) {
         if (invoice.amount_due === 0) continue;
         invoice.attempts.forEach((attempt, n) => {
+          if (attempt.charged === false) return;
           charges.push({
             id: `ch_${invoice.id}_${n + 1}`,
             object: 'charge',
             livemode: false,
-            customer: customerId,
-            invoice: invoice.id,
+            customer: sub.customer,
+            payment_intent: `pi_${invoice.id}`,
+            ...(config.legacyInvoiceApi ? { invoice: invoice.id } : {}),
             created: attempt.at,
             amount: invoice.amount_due,
             status: attempt.ok ? 'succeeded' : 'failed',
@@ -247,6 +260,16 @@ function createFakeStripe(config = {}) {
       }
     }
     return charges.reverse();
+  }
+
+  /** The invoice with this id and the subscription it belongs to, at the clock's current time. */
+  function findInvoice(id) {
+    for (const sub of state.subs.values()) {
+      const t = nowFor(sub);
+      const invoice = billing(sub, t).invoices.find((i) => i.id === id);
+      if (invoice) return { sub, invoice, t };
+    }
+    return null;
   }
   const stripe = {
     calls,
@@ -494,6 +517,7 @@ function createFakeStripe(config = {}) {
         record('charges.list', params);
         const data = [];
         for (const charge of chargesFor(params.customer)) {
+          if (params.payment_intent && charge.payment_intent !== params.payment_intent) continue;
           const { token, clockTime, ...visible } = charge;
           // pm_card_createDispute: the successful charge is disputed, after
           // disputeAfterSeconds of clock time (0 by default).
@@ -511,6 +535,31 @@ function createFakeStripe(config = {}) {
           data.push({ ...visible, disputed: state.disputes.has(charge.id) });
         }
         return { object: 'list', data: data.slice(0, params.limit || 10), has_more: data.length > (params.limit || 10) };
+      },
+    },
+    invoices: {
+      async retrieve(id) {
+        record('invoices.retrieve', id);
+        const found = findInvoice(id);
+        if (!found) throw stripeError('No such invoice', { code: 'resource_missing', statusCode: 404 });
+        return invoiceView(found.sub, found.invoice, found.t);
+      },
+    },
+    invoicePayments: {
+      async list(params) {
+        record('invoicePayments.list', params);
+        const found = findInvoice(params.invoice);
+        if (!found || !found.invoice.attempts.length) return { object: 'list', data: [], has_more: false };
+        const view = invoiceView(found.sub, found.invoice, found.t);
+        const payment = {
+          id: `inpay_${found.invoice.id}`,
+          object: 'invoice_payment',
+          livemode: false,
+          invoice: found.invoice.id,
+          status: view.status === 'paid' ? 'paid' : 'open',
+          payment: { type: 'payment_intent', payment_intent: `pi_${found.invoice.id}` },
+        };
+        return { object: 'list', data: [payment], has_more: false };
       },
     },
     disputes: {
@@ -533,6 +582,7 @@ function createFakeStripe(config = {}) {
       },
     },
   };
+  if (config.legacyInvoiceApi) delete stripe.invoicePayments;
   // Emulate how stripe-node stores the key, so the client key guard can read it.
   if (config.authenticatorKey) {
     stripe._authenticator = Object.assign(async () => {}, { _apiKey: config.authenticatorKey });

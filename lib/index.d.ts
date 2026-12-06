@@ -284,6 +284,8 @@ export interface ScenarioOptions extends Partial<KitOptions> {
   dunningDays?: number;
   /** renewal-fails: one or more of canceled, unpaid, paused, past_due. */
   finalStatus?: RenewalEndStatus | RenewalEndStatus[];
+  /** renewal-fails: statuses renewal-failed and retrying accept. Default ['past_due']. */
+  retryingStatus?: string | string[];
   evidence?: 'winning_evidence' | 'losing_evidence' | null;
   disputeTimeoutMs?: number;
 }

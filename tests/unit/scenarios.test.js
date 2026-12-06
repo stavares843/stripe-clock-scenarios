@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { runScenario, listScenarios } = require('../../lib/runner');
 const { makeKit, DAY } = require('../helpers/fake-stripe');
+const { scenarios } = require('../../lib/scenarios');
 
 const T0 = Date.UTC(2026, 0, 1) / 1000;
 const HOUR = 3600;
@@ -86,7 +87,8 @@ test('renewal-fails follows next_payment_attempt one retry at a time', async () 
   const renewal = T0 + 30 * DAY;
   assert.deepEqual(targets, [
     renewal + 2 * HOUR,
-    // retries the fake schedules at 2, 4, 6, 8, 10, 12 and 14 days
+    // retrying lands 2 hours after the first retry, then dunning follows the
+    // rest the fake schedules at 4, 6, 8, 10, 12 and 14 days
     ...[2, 4, 6, 8, 10, 12, 14].map((d) => renewal + d * DAY + 2 * HOUR),
   ]);
   assert.equal(seen[3].data.firstRetryAt, renewal + 2 * DAY);
@@ -136,6 +138,7 @@ for (const [options, pattern] of [
   [{ finalStatus: [] }, /finalStatus must be one or more/],
   [{ retryDays: 0 }, /retryDays must be a whole number of days/],
   [{ dunningDays: 2.5 }, /dunningDays must be a whole number of days/],
+  [{ retryingStatus: [] }, /retryingStatus must be one or more subscription statuses/],
   [{ retryDays: 10, dunningDays: 7 }, /retryDays \(10\) cannot be more than dunningDays \(7\)/],
 ]) {
   test(`renewal-fails rejects ${JSON.stringify(options)} before calling Stripe`, async () => {
@@ -282,7 +285,6 @@ test('unknown scenario names are rejected with the list of valid ones', async ()
   await assert.rejects(runScenario('trial-explodes', { kit }), /Available: trial-converts, trial-canceled, renewal-fails, dispute/);
 });
 
-const { scenarios } = require('../../lib/scenarios');
 
 test('trial-converts: renewed sees a new, paid subscription_cycle invoice', async () => {
   const { seen } = await run('trial-converts');
@@ -311,6 +313,110 @@ test('renewal-fails: the retrying check fails when no retry has happened yet', a
     return true;
   });
   assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+});
+
+test('renewal-fails: retrying jumps to the renewal invoice\'s next_payment_attempt, not a fixed retryDays', async () => {
+  // A retry 3 days in: a fixed 2 day retryDays would land before it.
+  const renewal = T0 + 30 * DAY;
+  const { seen } = await run(
+    'renewal-fails',
+    { retryDays: 2 },
+    { nextPaymentAttempt: (computed, { invoice, t }) => (invoice.created === renewal && t < renewal + 3 * DAY ? renewal + 3 * DAY : computed) }
+  );
+  const retrying = seen.find((s) => s.step.name === 'retrying');
+  assert.equal(retrying.step.frozenTime, renewal + 3 * DAY + 2 * HOUR);
+  assert.equal(retrying.data.failedCharges, 2);
+});
+
+test('renewal-fails: retrying falls back to retryDays only when next_payment_attempt is missing', async () => {
+  const { seen } = await run('renewal-fails', {}, { hideNextPaymentAttempt: true });
+  assert.equal(seen.find((s) => s.step.name === 'retrying').step.frozenTime, T0 + 35 * DAY);
+});
+
+test('renewal-fails: renewal-failed saves the renewal invoice, and later steps read it by id', async () => {
+  const { seen, stripe } = await run('renewal-fails');
+  const failed = seen.find((s) => s.step.name === 'renewal-failed');
+  assert.equal(failed.data.renewalInvoiceId, failed.subscription.latest_invoice.id);
+  const reads = stripe.calls.filter((c) => c.name === 'invoices.retrieve').map((c) => c.args);
+  assert.ok(reads.length > 0);
+  assert.deepEqual([...new Set(reads)], [failed.data.renewalInvoiceId]);
+});
+
+test('renewal-fails: with a short billing interval dunning still follows the renewal invoice', async () => {
+  // 2 day periods: the next cycle's invoice becomes latest_invoice while the
+  // renewal invoice is still being retried. Later invoices report a retry far
+  // past dunningDays, so following latest_invoice would fail the run.
+  const renewal = T0 + 2 * DAY;
+  const config = {
+    periodDays: 2,
+    nextPaymentAttempt: (computed, { invoice }) => (invoice.created !== renewal && computed != null ? computed + 100 * DAY : computed),
+  };
+  const { seen } = await run('renewal-fails', {}, config);
+  const byName = Object.fromEntries(seen.map((s) => [s.step.name, s]));
+  const renewalInvoiceId = byName['renewal-failed'].data.renewalInvoiceId;
+  assert.equal(renewalInvoiceId, byName['renewal-failed'].subscription.latest_invoice.id);
+  assert.notEqual(byName.retrying.subscription.latest_invoice.id, renewalInvoiceId);
+  assert.equal(byName.retrying.step.frozenTime, renewal + 2 * DAY + 2 * HOUR);
+  assert.equal(byName.retrying.data.failedCharges, 2);
+  assert.equal(byName['dunning-ended'].data.retriesEndedAt, renewal + 14 * DAY + 2 * HOUR);
+  assert.equal(byName['dunning-ended'].subscription.status, 'canceled');
+});
+
+test('renewal-fails: renewal-failed refuses a latest invoice that is not a failed renewal', async () => {
+  // The renewal jump is skipped and the status forced, so latest_invoice is
+  // still the paid first invoice.
+  let forced = false;
+  const original = scenarios['renewal-fails'];
+  const scenario = {
+    ...original,
+    steps: (options) =>
+      original.steps(options).map((def) =>
+        def.name === 'renewal-failed'
+          ? {
+              ...def,
+              async run() {
+                forced = true;
+              },
+            }
+          : def
+      ),
+  };
+  const { kit, stripe } = makeKit({ subscriptionStatus: () => (forced ? 'past_due' : 'active') });
+  await assert.rejects(runScenario(scenario, { kit, startTime: T0, statusTimeoutMs: 3000 }), (err) => {
+    assert.equal(err.step.name, 'renewal-failed');
+    assert.match(err.message, /billing_reason subscription_create, expected the subscription_cycle renewal/);
+    return true;
+  });
+  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+});
+
+test('renewal-fails: retrying fails when attempt_count rises but no retry was charged', async () => {
+  const { kit, stripe } = makeKit({ retriesNotCharged: true });
+  await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, statusTimeoutMs: 3000 }), (err) => {
+    assert.equal(err.step.name, 'retrying');
+    assert.match(err.message, /attempt_count 2 but 1 failed charge\(s\)/);
+    return true;
+  });
+  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+});
+
+test('renewal-fails: failed charges are found through the invoice\'s payment_intent on older API versions', async () => {
+  const { seen, stripe } = await run('renewal-fails', {}, { legacyInvoiceApi: true });
+  assert.equal(stripe.invoicePayments, undefined);
+  assert.equal(seen.find((s) => s.step.name === 'retrying').data.failedCharges, 2);
+  assert.equal(statuses(seen).at(-1), 'canceled');
+});
+
+test('renewal-fails: retryingStatus sets what renewal-failed and retrying expect', async () => {
+  const config = { failedStatus: 'paused', dunningEndStatus: 'paused' };
+  const { seen } = await run('renewal-fails', { retryingStatus: ['paused'] }, config);
+  assert.deepEqual(statuses(seen), ['active', 'active', 'paused', 'paused', 'paused']);
+  const { kit } = makeKit(config);
+  await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, statusTimeoutMs: 3000 }), (err) => {
+    assert.equal(err.step.name, 'renewal-failed');
+    assert.match(err.message, /expected the subscription to be past_due/);
+    return true;
+  });
 });
 
 test('trial-canceled: the check fails when the customer was charged', async () => {
