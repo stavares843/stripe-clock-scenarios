@@ -440,6 +440,18 @@ test('renewal-fails: renewal-failed refuses a latest invoice that is not a faile
   assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
 });
 
+test('renewal-fails: renewal-failed refuses a renewal invoice that is paid', async () => {
+  // The subscription is past_due but latest_invoice reads as paid.
+  const renewal = T0 + 30 * DAY;
+  const { kit, stripe } = makeKit({ latestInvoiceView: (view, t) => (t > renewal && t < renewal + DAY ? { ...view, status: 'paid' } : view) });
+  await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, statusTimeoutMs: 3000 }), (err) => {
+    assert.equal(err.step.name, 'renewal-failed');
+    assert.match(err.message, /the renewal invoice in_\S+ is paid, expected it to have failed/);
+    return true;
+  });
+  assert.ok(stripe.calls.some((c) => c.name === 'testClocks.del'));
+});
+
 test('renewal-fails: retrying fails when attempt_count rises but no retry was charged', async () => {
   const { kit, stripe } = makeKit({ retriesNotCharged: true });
   await assert.rejects(runScenario('renewal-fails', { kit, startTime: T0, statusTimeoutMs: 3000 }), (err) => {
