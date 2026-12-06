@@ -44,8 +44,8 @@ npm install --save-dev stripe-clock-scenarios stripe
 ```
 
 `stripe` (the official Node SDK, versions 14 to 23) is a peer dependency.
-Node 20 or newer, which is also what current `stripe` versions need. Type
-definitions are included (`lib/index.d.ts`).
+Node 20 or newer, which is also what current `stripe` versions need. The
+package is written in TypeScript and ships its type definitions.
 
 ## Scenarios
 
@@ -520,7 +520,12 @@ What this package could not confirm from Stripe's docs, so treat with care:
 
 ## Developing
 
+The source is TypeScript in `src/`, compiled to `dist/` by `npm run build`.
+Both test commands build first, then compile the tests in `tests/` against
+the build and run them with `node --test`.
+
 ```sh
+npm run build             # compile src/ to dist/
 npm test                  # unit tests against an in-memory fake, never calls Stripe
 RUN_STRIPE_INTEGRATION=1 STRIPE_TEST_SECRET_KEY=sk_test_... npm run test:integration
 ```
