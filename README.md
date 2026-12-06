@@ -358,7 +358,11 @@ at the time of writing:
   intervals of the shortest price on the clock: two months for a monthly
   price, two weeks for a weekly one. With no subscriptions, up to two years.
   The runner reads your price's interval and splits longer jumps into
-  several advances (counting a month as 28 days to stay on the safe side).
+  several advances of at most two of that interval (counting a month as 28
+  days and a year as 365 to stay on the safe side). It ignores
+  `interval_count`: Stripe does not document whether a price that bills every
+  3 months gets a six month limit, so the runner assumes it does not and
+  uses two plain months.
 - **Three customers per clock, three subscriptions per customer.** Each
   scenario uses one of each, so they fit. A clock also allows up to ten quotes
   that are not attached to customers.
