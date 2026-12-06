@@ -2,11 +2,34 @@ import { DAY, iso } from '../time';
 import { onTimeout } from '../kit';
 import { END_STATUSES, isOneOf } from '../constants';
 import { jump, jumpPast, setupStep, currentPeriodEnd, cycleInvoice, failedChargesOnInvoice } from './helpers';
-import type { Invoice, ScenarioContext, StepDefinition } from '../types';
+import type { Invoice, RenewalEndStatus, ScenarioContext, ScenarioOptions, StepDefinition } from '../types';
+
+const defaults: { retryDays: number; dunningDays: number; retryingStatus: string | string[]; finalStatus: RenewalEndStatus | RenewalEndStatus[] } = {
+  retryDays: 5,
+  dunningDays: 21,
+  retryingStatus: ['past_due'],
+  finalStatus: ['canceled', 'unpaid', 'paused'],
+};
+type Options = ScenarioOptions & typeof defaults;
+interface Data {
+  renewalAt?: number;
+  renewalInvoiceId?: string;
+  firstRetryAt?: number;
+  failedCharges?: number;
+  retriesEndedAt?: number;
+}
+type Context = ScenarioContext<Options, Data>;
+
+/** The renewal that renewal-failed recorded. */
+function renewal(ctx: Context): { at: number; invoiceId: string } {
+  const { renewalAt, renewalInvoiceId } = ctx.data;
+  if (renewalAt === undefined || renewalInvoiceId === undefined) throw new Error('renewal-failed has not recorded the renewal invoice');
+  return { at: renewalAt, invoiceId: renewalInvoiceId };
+}
 
 /** Read by id: with a short interval, latest_invoice moves on while the renewal is still retried. */
-function renewalInvoice(ctx: ScenarioContext): Promise<Invoice> {
-  return ctx.stripe.invoices.retrieve(ctx.data.renewalInvoiceId);
+function renewalInvoice(ctx: Context): Promise<Invoice> {
+  return ctx.stripe.invoices.retrieve(renewal(ctx).invoiceId);
 }
 
 function wholeDays(value: unknown, name: string): void {
@@ -24,7 +47,7 @@ function statusList(value: unknown, name: string): string[] {
 }
 
 /** Checks the options and returns finalStatus and retryingStatus as arrays. */
-function checkOptions(options: Record<string, any>): { finalStatus: string[]; retryingStatus: string[] } {
+function checkOptions(options: Options): { finalStatus: string[]; retryingStatus: string[] } {
   wholeDays(options.retryDays, 'retryDays');
   wholeDays(options.dunningDays, 'dunningDays');
   if (options.retryDays > options.dunningDays) {
@@ -42,7 +65,7 @@ function checkOptions(options: Record<string, any>): { finalStatus: string[]; re
  * The renewal invoice once next_payment_attempt is past the clock. Stripe can still report the retry
  * it just ran, so that is polled; a value that never moves would leave the dunning loop in place.
  */
-async function renewalInvoiceAhead(ctx: ScenarioContext): Promise<Invoice> {
+async function renewalInvoiceAhead(ctx: Context): Promise<Invoice> {
   const ahead = (invoice: Invoice) => typeof invoice.next_payment_attempt !== 'number' || invoice.next_payment_attempt > ctx.clock!.frozenTime;
   let invoice = await renewalInvoice(ctx);
   if (ahead(invoice)) return invoice;
@@ -66,8 +89,8 @@ async function renewalInvoiceAhead(ctx: ScenarioContext): Promise<Invoice> {
 }
 
 /** The latest a retry may be scheduled: dunningDays after the renewal. */
-function dunningLimit(ctx: ScenarioContext): number {
-  return ctx.data.renewalAt + (ctx.options.dunningDays as number) * DAY;
+function dunningLimit(ctx: Context): number {
+  return renewal(ctx).at + ctx.options.dunningDays * DAY;
 }
 
 type NextRetry =
@@ -76,7 +99,7 @@ type NextRetry =
   | { kind: 'at'; at: number; invoice: Invoice };
 
 /** Reads the renewal invoice's next retry: none left, none to read, or a time within dunningDays. */
-async function nextRetry(ctx: ScenarioContext, { first }: { first: boolean }): Promise<NextRetry> {
+async function nextRetry(ctx: Context, { first }: { first: boolean }): Promise<NextRetry> {
   const invoice = await renewalInvoiceAhead(ctx);
   const next = invoice.next_payment_attempt;
   if (next === null) return { kind: 'exhausted', invoice };
@@ -91,7 +114,7 @@ async function nextRetry(ctx: ScenarioContext, { first }: { first: boolean }): P
 }
 
 /** Jumps past up to `passes` scheduled retries, and returns the last read; bounded so a moving schedule cannot loop forever. */
-async function followRetries(ctx: ScenarioContext, { passes, first }: { passes: number; first: boolean }): Promise<NextRetry> {
+async function followRetries(ctx: Context, { passes, first }: { passes: number; first: boolean }): Promise<NextRetry> {
   let last = await nextRetry(ctx, { first });
   for (let pass = 1; last.kind === 'at'; pass += 1) {
     // renewalInvoiceAhead made sure the retry is after the clock, so every pass moves it.
@@ -105,8 +128,8 @@ async function followRetries(ctx: ScenarioContext, { passes, first }: { passes: 
 const scenario = {
   name: 'renewal-fails',
   summary: 'A paying customer\'s card starts failing. The renewal goes past_due, Stripe retries, and the subscription ends canceled, unpaid or paused when dunning runs out.',
-  defaults: { retryDays: 5, dunningDays: 21, retryingStatus: ['past_due'], finalStatus: ['canceled', 'unpaid', 'paused'] },
-  steps(options: Record<string, any>): StepDefinition[] {
+  defaults,
+  steps(options: Options): StepDefinition<Options, Data>[] {
     const { finalStatus, retryingStatus } = checkOptions(options);
     return [
       setupStep({ paymentMethod: 'pm_card_visa', expect: ['active'], outcome: 'The first invoice is paid.' }),
@@ -125,8 +148,9 @@ const scenario = {
         description: 'Two hours after the renewal date: the renewal invoice is charged and fails.',
         expect: retryingStatus,
         async run(ctx) {
-          ctx.data.renewalAt = currentPeriodEnd(ctx);
-          await jumpPast(ctx, ctx.data.renewalAt);
+          const at = currentPeriodEnd(ctx);
+          ctx.data.renewalAt = at;
+          await jumpPast(ctx, at);
         },
         verify(ctx, subscription) {
           const { invoice, problem } = cycleInvoice(subscription, 'the subscription_cycle renewal');
@@ -151,7 +175,7 @@ const scenario = {
           }
           if (result.kind === 'unscheduled') {
             // No retry schedule to read: fall back to the fixed day count.
-            await jump(ctx, Math.max(ctx.data.renewalAt + options.retryDays * DAY, ctx.clock!.frozenTime));
+            await jump(ctx, Math.max(renewal(ctx).at + options.retryDays * DAY, ctx.clock!.frozenTime));
           } else {
             ctx.data.firstRetryAt = result.at;
           }

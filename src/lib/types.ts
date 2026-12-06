@@ -379,9 +379,8 @@ export interface StripeApi {
   invoicePayments?: Listable<InvoicePayment>;
 }
 
-/** What a scenario step works with; built by runScenario. */
-export interface ScenarioContext {
-  runId: string;
+/** What a scenario step works with; built by runScenario. Options and Data narrow it per scenario. */
+export interface ScenarioContext<Options extends ScenarioOptions = ScenarioOptions & Record<string, any>, Data extends object = Record<string, any>> {
   stepKey: string;
   idempotencyKey(what: string): string;
   /** The run's advance and status timeouts, with the kit's settings filled in. */
@@ -389,21 +388,21 @@ export interface ScenarioContext {
   notice(message: string): void;
   kit: Kit;
   stripe: StripeApi;
-  options: ScenarioOptions & Record<string, any>;
+  options: Options;
   priceInfo: PriceInfo | null;
   maxStepSeconds: number | undefined;
   signal: AbortSignal | undefined;
   clock: ClockResult | null;
   customer: CustomerResult | null;
   subscription: SubscribeResult | null;
-  data: Record<string, any>;
+  data: Data;
 }
 
 /** A scenario step as the built-in scenarios define it. */
-export interface StepDefinition {
+export interface StepDefinition<Options extends ScenarioOptions = ScenarioOptions & Record<string, any>, Data extends object = Record<string, any>> {
   name: string;
   description: string;
   expect?: string[];
-  run(ctx: ScenarioContext): Promise<void>;
-  verify?(ctx: ScenarioContext, subscription: Subscription): string | null | Promise<string | null>;
+  run(ctx: ScenarioContext<Options, Data>): Promise<void>;
+  verify?(ctx: ScenarioContext<Options, Data>, subscription: Subscription): string | null | Promise<string | null>;
 }

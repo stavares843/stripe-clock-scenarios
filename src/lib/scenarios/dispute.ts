@@ -2,17 +2,26 @@ import { DAY } from '../time';
 import { TimeoutError } from '../kit';
 import { EVIDENCE, isOneOf } from '../constants';
 import { jump, setupStep } from './helpers';
-import type { DisputeResult, StepDefinition } from '../types';
+import type { Dispute, DisputeResult, Evidence, ScenarioOptions, StepDefinition } from '../types';
+
+const defaults: { evidence: Evidence | null; disputeTimeoutMs: number } = { evidence: null, disputeTimeoutMs: 60000 };
+type Options = ScenarioOptions & typeof defaults;
+interface Data {
+  dispute?: Dispute;
+  chargeId?: string;
+  disputeFallback?: boolean;
+}
+type Step = StepDefinition<Options, Data>;
 
 const scenario = {
   name: 'dispute',
   summary: 'The first charge succeeds and is then disputed as fraudulent. Optionally submits test evidence to close it as won or lost.',
-  defaults: { evidence: null, disputeTimeoutMs: 60000 },
-  steps(options: Record<string, any>): StepDefinition[] {
+  defaults,
+  steps(options: Options): Step[] {
     if (options.evidence != null && !isOneOf(EVIDENCE, options.evidence)) {
       throw new Error(`evidence must be one of ${EVIDENCE.join(', ')}`);
     }
-    const steps: StepDefinition[] = [
+    const steps: Step[] = [
       setupStep({ paymentMethod: 'pm_card_createDispute', expect: ['active'], outcome: 'The first charge succeeds.' }),
       {
         name: 'dispute-opened',
@@ -47,6 +56,7 @@ const scenario = {
         description: `Submits "${options.evidence}" as evidence and waits for the dispute to close.`,
         expect: ['active'],
         async run(ctx) {
+          if (!ctx.data.dispute) throw new Error('dispute-opened did not record a dispute');
           const id = ctx.data.dispute.id;
           await ctx.stripe.disputes.update(id, { evidence: { uncategorized_text: options.evidence } });
           ctx.data.dispute = await ctx.kit.pollUntil(

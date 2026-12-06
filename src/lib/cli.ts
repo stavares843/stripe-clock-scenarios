@@ -4,7 +4,7 @@ import { runScenario, sweep, listScenarios } from './runner';
 import { abortError, DEFAULT_SWEEP_AGE_SECONDS, definedOnly, raceAbort } from './kit';
 import { assertTestModeKey } from './guard';
 import { scenarios } from './scenarios';
-import type { Kit, ScenarioOptions, ScenarioResult, SweepResult } from './types';
+import type { Evidence, Kit, RenewalEndStatus, ScenarioName, ScenarioOptions, ScenarioResult, SweepResult } from './types';
 
 export const USAGE = `Usage:
   stripe-clock-scenarios list
@@ -55,7 +55,7 @@ interface ProcessLike {
 }
 
 /** Rejects when the input closes or the run aborts first, so nobody-watching runs stop and clean up. */
-export function waitForEnter(
+function waitForEnter(
   input: unknown,
   output: unknown,
   { signal, onInterrupt }: { signal?: AbortSignal; onInterrupt?: () => void } = {},
@@ -90,8 +90,28 @@ function parseWholeDays(raw: string, flag: string): number {
   return Number(raw);
 }
 
+const CLI_OPTIONS = {
+  price: { type: 'string' },
+  'trial-days': { type: 'string' },
+  immediate: { type: 'boolean' },
+  evidence: { type: 'string' },
+  'retry-days': { type: 'string' },
+  'dunning-days': { type: 'string' },
+  'final-status': { type: 'string' },
+  start: { type: 'string' },
+  timeout: { type: 'string' },
+  pause: { type: 'boolean' },
+  keep: { type: 'boolean' },
+  json: { type: 'boolean' },
+  'older-than': { type: 'string' },
+  'dry-run': { type: 'boolean' },
+  help: { type: 'boolean', short: 'h' },
+} as const;
+
+type CliValues = { [K in keyof typeof CLI_OPTIONS]?: (typeof CLI_OPTIONS)[K]['type'] extends 'boolean' ? boolean : string };
+
 /** Turns the run flags into scenario options, throwing on a value that does not parse. */
-function parseRunOptions(values: Record<string, any>): ScenarioOptions {
+function parseRunOptions(values: CliValues): ScenarioOptions {
   const options: ScenarioOptions = {};
   if (values['trial-days'] !== undefined) {
     options.trialDays = parseWholeDays(values['trial-days'], '--trial-days');
@@ -103,9 +123,9 @@ function parseRunOptions(values: Record<string, any>): ScenarioOptions {
     options.dunningDays = parseWholeDays(values['dunning-days'], '--dunning-days');
   }
   if (values['final-status'] !== undefined) {
-    const list: string[] = values['final-status'].split(',').map((s: string) => s.trim()).filter(Boolean);
-    // Checked against the allowed statuses by the scenarios, in checkWithScenarios.
-    options.finalStatus = [...new Set(list)] as ScenarioOptions['finalStatus'];
+    const list = values['final-status'].split(',').map((s) => s.trim()).filter(Boolean);
+    // Unchecked here: checkWithScenarios below has renewal-fails check the statuses.
+    options.finalStatus = [...new Set(list)] as RenewalEndStatus[];
   }
   if (values.timeout !== undefined) {
     const raw = values.timeout;
@@ -122,7 +142,8 @@ function parseRunOptions(values: Record<string, any>): ScenarioOptions {
     }
     options.startTime = date;
   }
-  if (values.evidence !== undefined) options.evidence = values.evidence;
+  // Unchecked here too: the dispute scenario checks it.
+  if (values.evidence !== undefined) options.evidence = values.evidence as Evidence;
   checkWithScenarios(options);
   return options;
 }
@@ -143,8 +164,8 @@ export interface CliIo {
   stderr?: Writable;
   stdin?: { isTTY?: boolean };
   /** Test seams: stand-ins for the real runScenario and sweep. */
-  runScenario?: (scenario: any, options: ScenarioOptions) => Promise<any>;
-  sweep?: (options: any) => Promise<any>;
+  runScenario?: typeof runScenario;
+  sweep?: typeof sweep;
   kit?: Kit;
   process?: ProcessLike;
   exit?: (code: number) => void;
@@ -156,29 +177,9 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
   const err = io.stderr || process.stderr;
   const print = (line = '') => out.write(`${line}\n`);
 
-  let parsed: { values: Record<string, any>; positionals: string[] };
+  let parsed: { values: CliValues; positionals: string[] };
   try {
-    parsed = parseArgs({
-      args: argv,
-      allowPositionals: true,
-      options: {
-        price: { type: 'string' },
-        'trial-days': { type: 'string' },
-        immediate: { type: 'boolean' },
-        evidence: { type: 'string' },
-        'retry-days': { type: 'string' },
-        'dunning-days': { type: 'string' },
-        'final-status': { type: 'string' },
-        start: { type: 'string' },
-        timeout: { type: 'string' },
-        pause: { type: 'boolean' },
-        keep: { type: 'boolean' },
-        json: { type: 'boolean' },
-        'older-than': { type: 'string' },
-        'dry-run': { type: 'boolean' },
-        help: { type: 'boolean', short: 'h' },
-      },
-    });
+    parsed = parseArgs({ args: argv, allowPositionals: true, options: CLI_OPTIONS });
   } catch (e: any) {
     err.write(`${e.message}\n\n${USAGE}\n`);
     return 2;
@@ -330,7 +331,7 @@ async function runRunCommand(
   }
 
   try {
-    const result: ScenarioResult = await run(scenarioName as Parameters<typeof runScenario>[0], options);
+    const result: ScenarioResult = await run(scenarioName as ScenarioName, options);
     if (signals.interrupted()) return 130;
     if (json) print(JSON.stringify(result, null, 2));
     else {

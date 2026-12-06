@@ -114,7 +114,6 @@ export async function runScenario(scenarioOrName: ScenarioName | ScenarioDefinit
   }
 
   const ctx: ScenarioContext = {
-    runId,
     stepKey: 'start',
     // The same run, step and object always give the same key, so a retry returns the first object.
     idempotencyKey: (what) => `stripe-clock-scenarios:${runId}:${ctx.stepKey}:${what}`,

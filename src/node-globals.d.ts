@@ -24,11 +24,11 @@ declare module 'node:crypto' {
 }
 
 declare module 'node:util' {
-  export function parseArgs(config: {
+  export function parseArgs<O extends Record<string, { type: 'string' | 'boolean'; short?: string }>>(config: {
     args: string[];
     allowPositionals?: boolean;
-    options: Record<string, { type: 'string' | 'boolean'; short?: string }>;
-  }): { values: Record<string, any>; positionals: string[] };
+    options: O;
+  }): { values: { [K in keyof O]?: O[K]['type'] extends 'boolean' ? boolean : string }; positionals: string[] };
 }
 
 declare module 'node:readline' {

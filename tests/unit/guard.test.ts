@@ -69,6 +69,7 @@ test('the CLI refuses a live key with exit code 1', async () => {
     stderr,
     runScenario: async () => {
       called = true;
+      return { scenario: 'none', runId: 'run', ids: {}, timeline: [], notices: [], kept: false, cleanedUp: true };
     },
   });
   assert.equal(code, 1);

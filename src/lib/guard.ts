@@ -1,4 +1,4 @@
-export const TEST_KEY_PREFIXES = ['sk_test_', 'rk_test_'];
+const TEST_KEY_PREFIXES = ['sk_test_', 'rk_test_'];
 
 export class TestModeRequiredError extends Error {
   constructor(message?: string) {
@@ -42,7 +42,7 @@ export function assertNotLive<T>(obj: T, what = 'object'): T {
  * The client's API key: v17 and later keep it on the authenticator, older versions as
  * "Bearer <key>" in the auth field. undefined when the client does not expose one.
  */
-export function clientApiKey(client: unknown): string | undefined {
+function clientApiKey(client: unknown): string | undefined {
   if (!client || (typeof client !== 'object' && typeof client !== 'function')) return undefined;
   const c = client as { _authenticator?: { _apiKey?: unknown }; getApiField?: (name: string) => unknown };
   const authenticator = c._authenticator;
@@ -51,7 +51,7 @@ export function clientApiKey(client: unknown): string | undefined {
     let field: unknown;
     try {
       field = c.getApiField('auth');
-    } catch (err) {
+    } catch {
       field = undefined;
     }
     if (typeof field === 'string') return field.replace(/^Bearer\s+/i, '');

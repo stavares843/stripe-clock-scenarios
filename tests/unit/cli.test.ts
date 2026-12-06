@@ -6,6 +6,11 @@ import { runScenario } from '../../dist/lib/runner';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
 
+/** A complete result for runScenario stand-ins. */
+function fakeResult(scenario: unknown, kept = false) {
+  return { scenario: String(scenario), runId: 'run', ids: {}, timeline: [], notices: [], kept, cleanedUp: !kept };
+}
+
 function sink() {
   return { text: '', write(s: any) { this.text += s; } };
 }
@@ -29,7 +34,7 @@ test('run maps flags to scenario options', async () => {
       stderr: sink(),
       runScenario: async (name, options) => {
         got = { name, options };
-        return { scenario: name, ids: {}, timeline: [], kept: true };
+        return fakeResult(name, true);
       },
     }
   );
@@ -148,7 +153,7 @@ test('sweep exits 1 when something could not be removed, and 2 on a bad --older-
     env: { STRIPE_TEST_SECRET_KEY: 'sk_test_x' },
     stdout: sink(),
     stderr: err,
-    sweep: async () => ({ dryRun: false, clocks: ['clock_1'], prices: [], products: [], errors: [{ what: 'test clock', id: 'clock_1', message: 'busy' }] }),
+    sweep: async () => ({ dryRun: false, clocks: ['clock_1'], prices: [], products: [], errors: [{ what: 'test clock', id: 'clock_1', message: 'busy', error: null }] }),
   });
   assert.equal(code, 1);
   assert.match(err.text, /could not remove test clock clock_1: busy/);
@@ -216,10 +221,10 @@ test('a second signal exits at once with 130', async () => {
     stderr: err,
     process: proc,
     exit: (code) => exits.push(code),
-    runScenario: (name, options) =>
-      new Promise((resolve, reject) => {
+    runScenario: (_, options) =>
+      new Promise((_resolve, reject) => {
         // a cleanup that hangs
-        options.signal!.addEventListener('abort', () => {
+        options!.signal!.addEventListener('abort', () => {
           release = () => reject(new Error('aborted'));
         });
       }),
@@ -316,6 +321,7 @@ test('--pause is refused with exit 2 when stdin is not a terminal', async () => 
     stdin,
     runScenario: async () => {
       called = true;
+      return fakeResult('none');
     },
   });
   assert.equal(code, 2);
@@ -379,6 +385,7 @@ for (const [flag, value] of BAD_FLAGS) {
       stderr: err,
       runScenario: async () => {
         called = true;
+        return fakeResult('none');
       },
     });
     assert.equal(code, 2);
@@ -431,7 +438,7 @@ test('run maps the renewal-fails flags to retryDays, dunningDays and finalStatus
       stderr: sink(),
       runScenario: async (name, options) => {
         got = options;
-        return { scenario: name, ids: {}, timeline: [], kept: false };
+        return fakeResult(name);
       },
     }
   );
@@ -450,6 +457,7 @@ test('run --retry-days above --dunning-days exits 2 before any Stripe call', asy
     stderr: err,
     runScenario: async () => {
       called = true;
+      return fakeResult('none');
     },
   });
   assert.equal(code, 2);

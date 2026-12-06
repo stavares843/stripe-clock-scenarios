@@ -1,8 +1,12 @@
 import { HOUR, DAY } from '../time';
 import { jump, jumpPast, setupStep, succeededCharges, trialEnd } from './helpers';
-import type { ScenarioContext, StepDefinition } from '../types';
+import type { ScenarioContext, ScenarioOptions, StepDefinition } from '../types';
 
-async function nothingCharged(ctx: ScenarioContext): Promise<string | null> {
+const defaults = { trialDays: 7, immediate: false };
+type Options = ScenarioOptions & typeof defaults;
+type Step = StepDefinition<Options, Record<string, never>>;
+
+async function nothingCharged(ctx: ScenarioContext<Options, Record<string, never>>): Promise<string | null> {
   const charged = await succeededCharges(ctx);
   if (charged.length) return `expected no successful charges, found ${charged.map((c) => c.id).join(', ')}`;
   return null;
@@ -11,9 +15,9 @@ async function nothingCharged(ctx: ScenarioContext): Promise<string | null> {
 const scenario = {
   name: 'trial-canceled',
   summary: 'The customer cancels during the trial. By default the cancel takes effect when the trial ends, and nothing is charged.',
-  defaults: { trialDays: 7, immediate: false },
-  steps(options: Record<string, any>): StepDefinition[] {
-    const steps: StepDefinition[] = [
+  defaults,
+  steps(options: Options): Step[] {
+    const steps: Step[] = [
       setupStep({ paymentMethod: 'pm_card_visa', trialDays: options.trialDays, expect: ['trialing'] }),
       {
         name: 'cancel-requested',

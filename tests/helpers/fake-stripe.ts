@@ -12,9 +12,12 @@ const AMOUNT = 1500;
 const FAILING = 'pm_card_chargeCustomerFail';
 const DISPUTING = 'pm_card_createDispute';
 
-function stripeError(message?: any, extra?: any) {
+function stripeError(message: string, extra?: any) {
   return Object.assign(new Error(message), extra);
 }
+
+type Params = Record<string, any>;
+type RequestOptions = { idempotencyKey?: string };
 
 const notFound = (what: string) => stripeError(`No such ${what}`, { code: 'resource_missing', statusCode: 404 });
 
@@ -42,13 +45,13 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
   const readyAfter = config.readyAfter == null ? 2 : config.readyAfter;
   const staleReads = config.staleReads == null ? 1 : config.staleReads;
   const retryEvery = config.retryEvery || RETRY_EVERY;
-  const nextId = (prefix?: any) => `${prefix}_${++state.seq}`;
+  const nextId = (prefix: string) => `${prefix}_${++state.seq}`;
   // Wall clock time in unix seconds, for `created`. Follows the kit's fake time when given.
   const wallNow = () => Math.floor((config.now ? config.now() : Date.UTC(2026, 0, 1)) / 1000);
 
-  function paginate(items?: any, params: Record<string, any> = {}) {
+  function paginate(items: any, params: Record<string, any> = {}) {
     let start = 0;
-    if (params.starting_after) start = items.findIndex((i?: any) => i.id === params.starting_after) + 1;
+    if (params.starting_after) start = items.findIndex((i: any) => i.id === params.starting_after) + 1;
     const limit = params.limit || 10;
     const data = items.slice(start, start + limit);
     return { object: 'list', data, has_more: start + limit < items.length };
@@ -57,16 +60,16 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
   /** list and update for prices and products, which the kit treats alike. */
   function catalog(kind: string, items: Map<any, any>) {
     return {
-      async update(id?: any, params?: any) {
+      async update(id: string, params: Params) {
         record(`${kind}.update`, { id, ...params });
         const item = items.get(id);
         if (item) Object.assign(item, params);
         return { id, ...params };
       },
-      async list(params?: any) {
+      async list(params: Params) {
         record(`${kind}.list`, params);
-        const all = [...items.values()].filter((p?: any) => params.active == null || p.active === params.active);
-        return paginate(all.map((p?: any) => ({ ...p })), params);
+        const all = [...items.values()].filter((p: any) => params.active == null || p.active === params.active);
+        return paginate(all.map((p: any) => ({ ...p })), params);
       },
     };
   }
@@ -76,7 +79,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
     throw notFound('dispute');
   }
 
-  function record(name?: any, args?: any, options?: any) {
+  function record(name: string, args?: any, options?: RequestOptions) {
     calls.push(options === undefined ? { name, args } : { name, args, options });
     const failure = config.fail && config.fail[name];
     if (failure) {
@@ -92,7 +95,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
   /**
    * Like Stripe: a seen idempotency key returns the first response; other parameters under it are refused.
    */
-  async function idempotent(name?: any, params?: any, options?: any, create?: any) {
+  async function idempotent(name: string, params: Params, options: RequestOptions | undefined, create: () => any) {
     const key = options && options.idempotencyKey;
     if (!key) return create();
     const seen = state.idempotent.get(key);
@@ -111,28 +114,28 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
     return response;
   }
 
-  function publicClock(clock?: any) {
+  function publicClock(clock: any) {
     const { id, object, livemode, frozen_time, status, name, created } = clock;
     return { id, object, livemode, frozen_time, status, name, created };
   }
 
-  function clockOfCustomer(customerId?: any) {
+  function clockOfCustomer(customerId: string) {
     const c = state.customers.get(customerId);
     return state.clocks.get(c.test_clock);
   }
 
-  function nowFor(sub?: any) {
+  function nowFor(sub: any) {
     return clockOfCustomer(sub.customer).frozen_time;
   }
 
-  function periodEndAt(sub?: any, t?: any) {
+  function periodEndAt(sub: any, t: number) {
     const anchor = sub.trial_end || sub.start;
     if (t < anchor) return anchor;
     return anchor + (Math.floor((t - anchor) / period) + 1) * period;
   }
 
   /** The customer's default card at clock time `at` (the last one set at or before it). */
-  function tokenAt(customer?: any, at?: any) {
+  function tokenAt(customer: any, at: number) {
     let token = null;
     for (const entry of customer.tokens) if (entry.at <= at) token = entry.token;
     return token;
@@ -142,7 +145,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
    * Every invoice the subscription has at clock time `t`, oldest first, plus
    * when and how the subscription ended, if it has.
    */
-  function billing(sub?: any, t?: any) {
+  function billing(sub: any, t: number) {
     const customer = state.customers.get(sub.customer);
     const invoices = [sub.firstInvoice];
     let endedAt = null;
@@ -182,7 +185,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
           invoice.attempts.push({ at: r, token: retryToken, ok: retryToken !== FAILING, charged: !config.retriesNotCharged });
           if (retryToken !== FAILING) break;
         }
-        const paid = invoice.attempts.some((a?: any) => a.ok);
+        const paid = invoice.attempts.some((a: any) => a.ok);
         if (!paid && t >= b + DUNNING) {
           endedAt = b + DUNNING;
           endStatus = config.dunningEndStatus || 'canceled';
@@ -193,8 +196,8 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
     return { invoices, endedAt, endStatus };
   }
 
-  function invoiceView(sub?: any, invoice?: any, t?: any) {
-    const paid = invoice.amount_due === 0 || invoice.attempts.some((a?: any) => a.ok);
+  function invoiceView(sub: any, invoice: any, t: number) {
+    const paid = invoice.amount_due === 0 || invoice.attempts.some((a: any) => a.ok);
     let nextAttempt = null;
     if (!paid) {
       const after = invoice.attempts[invoice.attempts.length - 1].at + retryEvery;
@@ -218,7 +221,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
     };
   }
 
-  function statusOf(sub?: any) {
+  function statusOf(sub: any) {
     const t = nowFor(sub);
     if (config.subscriptionStatus) return config.subscriptionStatus(sub, t);
     const { invoices, endedAt, endStatus } = billing(sub, t);
@@ -229,7 +232,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
     return 'active';
   }
 
-  function view(sub?: any, params?: any) {
+  function view(sub: any, params?: Params) {
     const t = nowFor(sub);
     const { invoices } = billing(sub, t);
     const latest = invoiceView(sub, invoices[invoices.length - 1], t);
@@ -251,14 +254,14 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
   }
 
   /** Every charge on the customer's invoices (or everyone's), at the clock's current time. */
-  function chargesFor(customerId?: any) {
+  function chargesFor(customerId: string) {
     const charges: any[] = [];
     for (const sub of state.subs.values()) {
       if (customerId !== undefined && sub.customer !== customerId) continue;
       const t = nowFor(sub);
       for (const invoice of billing(sub, t).invoices) {
         if (invoice.amount_due === 0) continue;
-        invoice.attempts.forEach((attempt?: any, n?: any) => {
+        invoice.attempts.forEach((attempt: any, n: number) => {
           if (attempt.charged === false) return;
           charges.push({
             id: `ch_${invoice.id}_${n + 1}`,
@@ -281,10 +284,10 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
   }
 
   /** The invoice with this id and the subscription it belongs to, at the clock's current time. */
-  function findInvoice(id?: any) {
+  function findInvoice(id: string) {
     for (const sub of state.subs.values()) {
       const t = nowFor(sub);
-      const invoice = billing(sub, t).invoices.find((i?: any) => i.id === id);
+      const invoice = billing(sub, t).invoices.find((i: any) => i.id === id);
       if (invoice) return { sub, invoice, t };
     }
     return null;
@@ -292,15 +295,15 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
   const api = {
     testHelpers: {
       testClocks: {
-        async list(params?: any) {
+        async list(params: Params) {
           record('testClocks.list', params);
           // Stripe rejects test helper endpoints for a live key.
           if (config.liveKey) {
             throw stripeError('Test clocks are only available in test mode.', { statusCode: 400, type: 'StripeInvalidRequestError' });
           }
-          return paginate([...state.clocks.values()].filter((c?: any) => !c.deleted).map(publicClock), params);
+          return paginate([...state.clocks.values()].filter((c: any) => !c.deleted).map(publicClock), params);
         },
-        async create(params?: any, options?: any) {
+        async create(params: Params, options?: RequestOptions) {
           record('testClocks.create', params, options);
           return idempotent('testClocks.create', params, options, () => {
             const clock = {
@@ -318,7 +321,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
             return publicClock(clock);
           });
         },
-        async retrieve(id?: any) {
+        async retrieve(id: string) {
           record('testClocks.retrieve', id);
           const clock = state.clocks.get(id);
           if (!clock || clock.deleted) throw notFound('test clock');
@@ -343,7 +346,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
           }
           return publicClock(clock);
         },
-        async advance(id?: any, params?: any) {
+        async advance(id: string, params: Params) {
           record('testClocks.advance', { id, ...params });
           const clock = state.clocks.get(id);
           if (clock.status === 'advancing') {
@@ -360,7 +363,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
           clock.staleReads = staleReads;
           return { ...publicClock(clock), status: 'advancing' };
         },
-        async del(id?: any) {
+        async del(id: string) {
           record('testClocks.del', id);
           const clock = state.clocks.get(id);
           if (!clock || clock.deleted) throw notFound('test clock');
@@ -373,7 +376,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
       },
     },
     customers: {
-      async create(params?: any, options?: any) {
+      async create(params: Params, options?: RequestOptions) {
         record('customers.create', params, options);
         return idempotent('customers.create', params, options, () => {
           const c = {
@@ -391,7 +394,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
           return { ...visible };
         });
       },
-      async update(id?: any, params?: any) {
+      async update(id: string, params: Params) {
         record('customers.update', { id, ...params });
         const c = state.customers.get(id);
         const pmId = params.invoice_settings && params.invoice_settings.default_payment_method;
@@ -401,14 +404,14 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
         }
         return { ...c };
       },
-      async retrieve(id?: any) {
+      async retrieve(id: string) {
         record('customers.retrieve', id);
         const { tokens, ...customer } = state.customers.get(id);
         return customer;
       },
     },
     paymentMethods: {
-      async attach(token?: any, params?: any, options?: any) {
+      async attach(token: string, params: Params, options?: RequestOptions) {
         record('paymentMethods.attach', { token, ...params }, options);
         return idempotent('paymentMethods.attach', { token, ...params }, options, () => {
           const id = nextId('pm');
@@ -416,13 +419,13 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
           return { id, object: 'payment_method', livemode: false, customer: params.customer };
         });
       },
-      async update(id?: any, params?: any) {
+      async update(id: string, params: Params) {
         record('paymentMethods.update', { id, ...params });
         return { id, object: 'payment_method', livemode: false, metadata: params.metadata || {} };
       },
     },
     subscriptions: {
-      async create(params?: any, options?: any) {
+      async create(params: Params, options?: RequestOptions) {
         record('subscriptions.create', params, options);
         return idempotent('subscriptions.create', params, options, () => {
           const customer = state.customers.get(params.customer);
@@ -451,18 +454,18 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
           return view(sub, params);
         });
       },
-      async retrieve(id?: any, params?: any) {
+      async retrieve(id: string, params: Params) {
         record('subscriptions.retrieve', { id, ...(params || {}) });
         return view(state.subs.get(id), params);
       },
-      async update(id?: any, params?: any) {
+      async update(id: string, params: Params) {
         record('subscriptions.update', { id, ...params });
         const sub = state.subs.get(id);
         Object.assign(sub, params);
         if (params.cancel_at_period_end) sub.cancel_requested_at = nowFor(sub);
         return view(sub, params);
       },
-      async cancel(id?: any) {
+      async cancel(id: string) {
         record('subscriptions.cancel', id);
         const sub = state.subs.get(id);
         sub.canceled_at = nowFor(sub);
@@ -470,7 +473,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
       },
     },
     prices: {
-      async create(params?: any, options?: any) {
+      async create(params: Params, options?: RequestOptions) {
         record('prices.create', params, options);
         return idempotent('prices.create', params, options, () => {
           const product = {
@@ -497,7 +500,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
           return { ...price };
         });
       },
-      async retrieve(id?: any) {
+      async retrieve(id: string) {
         record('prices.retrieve', id);
         const price = state.prices.get(id) || (config.prices && config.prices[id]);
         if (!price) throw notFound('price');
@@ -507,7 +510,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
     },
     products: catalog('products', state.products),
     charges: {
-      async list(params?: any) {
+      async list(params: Params) {
         record('charges.list', params);
         const data = [];
         for (const charge of chargesFor(params.customer)) {
@@ -532,7 +535,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
       },
     },
     invoices: {
-      async retrieve(id?: any) {
+      async retrieve(id: string) {
         record('invoices.retrieve', id);
         const found = findInvoice(id);
         if (!found) throw notFound('invoice');
@@ -540,7 +543,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
       },
     },
     invoicePayments: {
-      async list(params?: any) {
+      async list(params: Params) {
         record('invoicePayments.list', params);
         const found = findInvoice(params.invoice);
         if (!found || !found.invoice.attempts.length) return { object: 'list', data: [], has_more: false };
@@ -565,18 +568,18 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
       },
     },
     disputes: {
-      async list(params?: any) {
+      async list(params: Params) {
         record('disputes.list', params);
         const d = state.disputes.get(params.charge);
         return { data: d ? [{ ...d }] : [] };
       },
-      async update(id?: any, params?: any) {
+      async update(id: string, params: Params) {
         record('disputes.update', { id, ...params });
         const d = disputeById(id);
         d.status = params.evidence.uncategorized_text === 'winning_evidence' ? 'won' : 'lost';
         return { ...d };
       },
-      async retrieve(id?: any) {
+      async retrieve(id: string) {
         record('disputes.retrieve', id);
         return { ...disputeById(id) };
       },
@@ -604,7 +607,7 @@ export function createFakeStripe(config: Record<string, any> = {}): FakeStripe {
     stripe._authenticator = Object.assign(async () => {}, { _apiKey: config.authenticatorKey });
   }
   if (config.authField) {
-    stripe.getApiField = (key?: any) => (key === 'auth' ? config.authField : undefined);
+    stripe.getApiField = (key: string) => (key === 'auth' ? config.authField : undefined);
   }
   return stripe;
 }
@@ -614,9 +617,9 @@ export function fakeTime(start = Date.UTC(2026, 0, 1)) {
   let t = start;
   return {
     now: () => t,
-    sleep: async (ms?: any) => {
+    sleep: async (ms: number) => {
       t += ms;
-      await new Promise((r?: any) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
     },
   };
 }

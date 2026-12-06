@@ -1,13 +1,21 @@
 import { DAY } from '../time';
 import { currentPeriodEnd, cycleInvoice, jump, jumpPast, setupStep, trialEnd } from './helpers';
-import type { StepDefinition } from '../types';
+import type { ScenarioOptions, StepDefinition } from '../types';
+
+const defaults = { trialDays: 7 };
+type Options = ScenarioOptions & typeof defaults;
+interface Data {
+  firstInvoiceId?: string;
+  renewalInvoiceId?: string;
+}
+type Step = StepDefinition<Options, Data>;
 
 const scenario = {
   name: 'trial-converts',
   summary: 'A trial with a working card ends, the first invoice is paid, and the subscription renews once.',
-  defaults: { trialDays: 7 },
-  steps(options: Record<string, any>): StepDefinition[] {
-    const steps: StepDefinition[] = [
+  defaults,
+  steps(options: Options): Step[] {
+    const steps: Step[] = [
       setupStep({ paymentMethod: 'pm_card_visa', trialDays: options.trialDays, expect: ['trialing'] }),
     ];
     // trial_will_end fires three days before the end, or at creation for a trial of 3 days or less.

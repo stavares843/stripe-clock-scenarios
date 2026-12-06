@@ -1,12 +1,10 @@
 import { assertTestModeKey, assertTestModeClient, assertNotLive, TestModeRequiredError } from './guard';
-import { HOUR, DAY, toUnix, iso } from './time';
+import { toUnix, iso } from './time';
 import type {
   AdvanceResult, CleanupResult, ClockRef, ClockResult, CustomerRef, CustomerResult, DisputeResult, Kit, KitOptions,
   KitSettings, PaymentMethodResult, PollOptions, PriceInfo, PriceRef, StripeApi, StripeObject, SubscribeResult,
   Subscription, SubscriptionRef, SweepOptions, SweepResult, TestClock, TimeInput, WaitOptions,
 } from './types';
-
-export { HOUR, DAY };
 
 const DEFAULTS: KitSettings = {
   pollIntervalMs: 2000,
@@ -29,13 +27,23 @@ export class ClockFailedError extends Error {
   }
 }
 
+/** What subscribe sends to subscriptions.create; params can add any other field. */
+interface SubscriptionCreateParams {
+  customer: string;
+  items: Array<{ price: string }>;
+  metadata?: Record<string, string>;
+  trial_end?: number;
+  trial_period_days?: number;
+  [key: string]: unknown;
+}
+
 const realSleep = (ms: number): Promise<void> => new Promise<void>((r) => setTimeout(r, ms));
 
 function loadStripe(): new (key: string, config: Record<string, unknown>) => StripeApi {
   let mod: any;
   try {
     mod = require('stripe');
-  } catch (err) {
+  } catch {
     throw new Error(
       'The "stripe" package is a peer dependency of stripe-clock-scenarios. Install it with: npm install --save-dev stripe'
     );
@@ -51,7 +59,7 @@ export function idOrNull(value: unknown): string | null {
 }
 
 /** Accepts an id string, a primitive's return value ({ clockId }), or a Stripe object ({ id }). */
-export function idOf(value: unknown, key: string, what: string): string {
+function idOf(value: unknown, key: string, what: string): string {
   if (typeof value === 'string' && value.length > 0) return value;
   const v = value as Record<string, unknown> | null | undefined;
   if (v && typeof v[key] === 'string') return v[key] as string;
@@ -364,7 +372,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
     const customerId = idOf(customer, 'customerId', 'customer');
     const priceId = idOf(price, 'priceId', 'price');
     const reqOpts = requestOptions(idempotencyKey);
-    const body: Record<string, any> = { customer: customerId, items: [{ price: priceId }], ...(params || {}) };
+    const body: SubscriptionCreateParams = { customer: customerId, items: [{ price: priceId }], ...(params || {}) };
     body.metadata = tag(body.metadata);
     await verify();
     if (trialEnd != null) body.trial_end = toUnix(trialEnd);
@@ -533,7 +541,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
   /** Waits until one of the customer's charges carries a dispute. */
   async function findDispute(customer: CustomerRef, { timeoutMs = 60000, intervalMs = settings.pollIntervalMs, signal }: WaitOptions = {}): Promise<DisputeResult> {
     const customerId = idOf(customer, 'customerId', 'customer');
-    return poll(
+    return poll<DisputeResult | null>(
       async () => {
         const charges = await stripe.charges.list({ customer: customerId, limit: 10 });
         for (const charge of charges.data) {
@@ -544,7 +552,7 @@ export function createKit(options: KitOptions = {} as KitOptions): Kit {
             return { customerId, chargeId: charge.id, disputeId: dispute.id, dispute };
           }
         }
-        return null as DisputeResult | null;
+        return null;
       },
       { timeoutMs, intervalMs, signal, describe: () => `a dispute on a charge for customer ${customerId}` }
     );

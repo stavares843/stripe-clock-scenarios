@@ -1,10 +1,5 @@
 name: Stripe integration
-# Runs the scenarios against real Stripe in test mode. Runs on demand
-# (workflow_dispatch) and on pushes to main, but only when the repository has
-# a STRIPE_TEST_KEY secret (STRIPE_TEST_SECRET_KEY is read as a fallback).
-# Without one the integration job is skipped. The key must be a test mode key
-# (sk_test_ or rk_test_): the workflow refuses anything else before running,
-# and the kit refuses it again. The key is never printed.
+# Real Stripe in test mode, only with a STRIPE_TEST_KEY secret; see README, Developing.
 on:
   workflow_dispatch:
   push:
