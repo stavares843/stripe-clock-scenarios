@@ -16,7 +16,7 @@ Library and CLI that run Stripe billing scenarios (trial converts, trial cancele
 
 ## Release
 
-- Not published to npm yet. There is no release workflow.
+- Published to npm as `stripe-clock-scenarios` (0.1.0 on 2026-12-08, from her account). No release workflow yet.
 - `prepublishOnly` runs `npm test`.
 
 ## Rules
