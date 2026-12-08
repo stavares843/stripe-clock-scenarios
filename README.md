@@ -42,10 +42,9 @@ checks.
 ## Install
 
 ```sh
-npm install --save-dev github:stavares843/stripe-clock-scenarios stripe
+npm install --save-dev stripe-clock-scenarios stripe
 ```
 
-Not on npm yet: the first npm release is on December 8, 2026.
 
 `stripe` (the official Node SDK, versions 14 to 23) is a peer dependency.
 Node 20 or newer, which is also what current `stripe` versions need. The
