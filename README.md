@@ -1,5 +1,7 @@
 # stripe-clock-scenarios
 
+[![npm](https://img.shields.io/npm/v/stripe-clock-scenarios)](https://www.npmjs.com/package/stripe-clock-scenarios)
+
 Run ready-made Stripe billing scenarios on Stripe Test Clocks, and check your
 app after every time jump.
 
