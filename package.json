@@ -1,6 +1,6 @@
 {
   "name": "stripe-clock-scenarios",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Run ready-made Stripe billing scenarios (trial ends, renewal fails, dispute) on Stripe Test Clocks and check your app after every time jump",
   "main": "dist/lib/index.js",
   "types": "dist/lib/index.d.ts",
